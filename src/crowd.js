@@ -124,7 +124,9 @@ export class Crowd {
         yaw:Math.PI*.45, y:seat.y-SEAT, seat, timer:1e9 });
     }
 
-    for (const p of people) { this.clamp?.(p); p.tpl = p.tpl ?? ((R() * A.people.length) | 0); p.ph = R(); p.s = p.s || rr(0.94, 1.04); p.y = p.y ?? world.heightAt(p.x, p.z); p.look = p.look ?? p.yaw; p.act = p.act || 'idle'; p.gait = WOMEN.includes(p.tpl) || R() < 0.45 ? 'walk' : R() < 0.7 ? 'walk2' : 'walkF'; p.head = 0; }
+    for (const p of people) { this.clamp?.(p); p.tpl = p.tpl ?? ((R() * A.people.length) | 0); p.ph = R(); p.s = p.s || rr(0.94, 1.04); p.y = p.y ?? world.heightAt(p.x, p.z); p.look = p.look ?? p.yaw; p.act = p.act || 'idle'; p.gait = WOMEN.includes(p.tpl) || R() < 0.45 ? 'walk' : R() < 0.7 ? 'walk2' : 'walkF'; p.head = 0;
+      // nobody idles in lockstep: two idle loops, each person at their own tempo
+      p.idle = R() < 0.4 ? 'idle2' : 'idle'; p.tempo = rr(0.86, 1.14); }
     // Place anchored people first. A seat belongs to its occupant, even during the first frame.
     const occupied = new Map();
     const priority = p => p.seat ? 0 : p.zone === 'keeper' ? 1 : p.mode === 'sit' ? 2 : 3;
@@ -279,16 +281,24 @@ export class Crowd {
   hit(p, fromX, fromZ, power = 1) {
     const dx = p.x - fromX, dz = p.z - fromZ, d = Math.hypot(dx, dz) || 1;
     const impulse = power >= 3 ? 3.2 : 0.65;
-    p.kx = dx / d * impulse; p.kz = dz / d * impulse; p.flinch = 1;
-    p.hp -= power; p.angry = (p.angry || 0) + 1; p.act = "idle"; p.chat = false;
-    if (p.hp <= 0) { p.mode = 'down'; p.downT = 0; p.timer = rr(6, 11); p.spd = 0; p.yaw = Math.atan2(-dx, -dz); }
-    else { p.mode = 'stagger'; p.timer = 0.45; }
+    p.hp -= power; p.angry = (p.angry || 0) + 1; p.act = "idle"; p.chat = false; p.body = null;
+    // the blow that leaves him on his last legs rocks him back a full step
+    p.heavy = power >= 3 || p.hp === 1;
+    const push = p.hp <= 0 && power < 3 ? 1.5 : p.heavy && power < 3 ? 1.15 : impulse;
+    p.kx = dx / d * push; p.kz = dz / d * push; p.flinch = 1;
+    if (p.hp <= 0) {
+      p.mode = 'down'; p.downT = 0; p.timer = rr(6, 11); p.spd = 0; p.yaw = Math.atan2(-dx, -dz);
+      // thrown back off his feet by a car or a big shot, or crumpling where he stands
+      p.fallClip = power >= 3 || R() < 0.55 ? 'knock' : 'fall';
+    }
+    else { p.mode = 'stagger'; p.timer = p.heavy ? 0.75 : 0.45; }
     this.panic(p.x, p.z, power >= 3 ? 13 : 7, p);
     return true;
   }
   panic(x, z, r, except) {
     for (const q of this.people) {
-      if (q === except || q.mode === 'down' || q.mode === 'fight') continue;
+      if (q === except || q.mode === 'down' || q.mode === 'fight' || q.mode === 'dodge') continue;
+      if (q.mode === 'watch' && r < 10) continue;   // onlookers came for the fight
       const dx = q.x - x, dz = q.z - z, d2 = dx * dx + dz * dz;
       if (d2 > r * r || Math.abs(dz) > r) continue;
       if (R() < 0.25 && q.zone !== 'jog') { q.mode = 'stand'; q.timer = rr(3, 8); q.look = Math.atan2(-dx, -dz); continue; }   // stop and stare
@@ -348,6 +358,23 @@ export class Crowd {
       const sp = G.spk; if (sp) for (const q of live) q.head = q === sp ? 0 : Math.max(-0.9, Math.min(0.9, ang(Math.atan2(sp.x - q.x, sp.z - q.z) - q.yaw)));
     }
     const nearby = this.people.filter(p => Math.abs(p.z-focus.z)<96 && Math.abs(p.x-focus.x)<96);
+    // a fight draws a loose ring of onlookers who walk over, stop at a safe distance and watch
+    this.watchT = (this.watchT || 0) - dt;
+    if (this.watchT <= 0) {
+      this.watchT = 0.6;
+      const fighter = player && nearby.find((q) => q.mode === 'fight' && Math.abs(q.x - player.x) < 6 && Math.abs(q.z - player.z) < 6);
+      this.ring = fighter ? { x: (fighter.x + player.x) / 2, z: (fighter.z + player.z) / 2, y: player.y } : null;
+      if (this.ring) {
+        let n = nearby.filter((q) => q.mode === 'watch').length;
+        for (const q of nearby) {
+          if (n >= 12) break;
+          if (!['stand', 'walk', 'follow'].includes(q.mode) || q.zone === 'kid' || q.zone === 'jog' || q.zone === 'keeper' || R() < 0.6) continue;
+          const dx = q.x - this.ring.x, dz = q.z - this.ring.z, d = Math.hypot(dx, dz);
+          if (d > 18 || d < 1.5 || Math.abs(q.y - this.ring.y) > 0.8) continue;
+          q.mode = 'watch'; q.wa = Math.atan2(dz, dx) + rr(-0.3, 0.3); q.wr = rr(2.7, 4.3); q.timer = rr(0.5, 2); q.chat = false; n++;
+        }
+      }
+    }
     const plaza = new Map(), cellAt = (x, z) => Math.floor(x * 0.66) * 4096 + Math.floor(z * 0.66);
     for (const p of nearby) {
       const cell = cellAt(p.x, p.z);
@@ -359,8 +386,10 @@ export class Crowd {
       const beforeX = p.x, beforeZ = p.z;
       let want = 0, dir = null; p.flinch = Math.max(0, (p.flinch || 0) - dt * 3.8);
       // speeding vehicles: jump clear, or get knocked down if too late
+      p.seeCar = null;
       for (const th of threats) {
         if (!th.fast) continue;
+        if (th.spd > 6 && Math.abs(th.x - p.x) < 14 && Math.abs(th.z - p.z) < 14) p.seeCar = th;
         const dx = p.x - th.x, dz = p.z - th.z, d2 = dx * dx + dz * dz;
         if (d2 > 24 || Math.abs(p.y - (th.y ?? 0)) > 1.4 || p.mode === 'down' || p.mode === 'getup') continue;
         if (th.vx !== undefined) {
@@ -369,7 +398,20 @@ export class Crowd {
           if (ahead < -0.6 || ahead > 1.4 + speed * 0.8 || side > (th.width || 1.7) / 2 + 0.48) continue;
         }
         if (d2 < 1.65 && th.spd > 5) { this.hit(p, th.x - th.vx * 0.1, th.z - th.vz * 0.1, 3); p.kx = Math.max(-3.1, Math.min(3.1, th.vx * 0.22)); p.kz = Math.max(-3.1, Math.min(3.1, th.vz * 0.22)); if (th.player) this.events.push({ type: 'runover' }); break; }
-        if (p.mode !== 'flee' && p.mode !== 'fight') { const d = Math.sqrt(d2) || 1; p.mode = 'flee'; p.timer = 1.4; p.fx = dx / d; p.fz = dz / d; }
+        if (p.mode === 'fight' || p.mode === 'dodge' || p.mode === 'stagger') continue;
+        const d = Math.sqrt(d2) || 1;
+        if (th.vx === undefined) { if (p.mode !== 'flee') { p.mode = 'flee'; p.timer = 1.4; p.fx = dx / d; p.fz = dz / d; } continue; }
+        // get off the car's line, not run ahead of it: sideways, a little away
+        const sp = Math.hypot(th.vx, th.vz) || 1, nx = th.vz / sp, nz = -th.vx / sp, side = dx * nx + dz * nz >= 0 ? 1 : -1;
+        const impact = Math.max(0, dx * th.vx + dz * th.vz) / (sp * sp);   // seconds until the bumper arrives
+        if (th.spd > 7 && impact < 0.55 && p.zone !== 'kid' && p.mode !== 'sit' && !WOMEN.includes(p.tpl) && (p.dive ??= R() < 0.65)) {
+          // too late to run: dive sideways and roll back up
+          p.mode = 'dodge'; p.dodgeT = 0; p.body = ['roll', 0]; p.yaw = Math.atan2(nx * side, nz * side);
+          p.dvx = nx * side * 3.4; p.dvz = nz * side * 3.4; p.chat = false;
+        } else if (p.mode !== 'flee') {
+          const fx = nx * side + dx / d * 0.45, fz = nz * side + dz / d * 0.45, l = Math.hypot(fx, fz) || 1;
+          p.mode = 'flee'; p.timer = 1.4; p.fx = fx / l; p.fz = fz / l;
+        }
       }
       switch (p.mode) {
         case 'stand':
@@ -407,10 +449,31 @@ export class Crowd {
           if (!L.chat && L.spd < 0.25) p.act = 'idle';
           break;
         }
+        case 'dodge': {
+          p.dodgeT += dt; p.body[1] = p.dodgeT;
+          const k = Math.max(0, 1 - p.dodgeT / 0.9);
+          p.x += p.dvx * k * dt; p.z += p.dvz * k * dt; this.clamp(p);
+          if (p.dodgeT >= 1.3) { p.body = null; p.dive = null; p.mode = 'stand'; p.timer = rr(2, 5); p.look = p.yaw; p.act = R() < 0.5 ? 'headShake' : 'no'; }
+          break;
+        }
+        case 'watch': {
+          const ring = this.ring;
+          if (!ring) { p.mode = 'stand'; p.act = 'idle'; p.timer = rr(1, 4); break; }
+          const tx = ring.x + Math.cos(p.wa) * p.wr, tz = ring.z + Math.sin(p.wa) * p.wr, d = Math.hypot(tx - p.x, tz - p.z);
+          // hemmed in by the crowd: watch from where you are instead of treading on the spot
+          p.stuck = d > 0.45 && (p.animSpeed || 0) < 0.08 ? (p.stuck || 0) + dt : 0;
+          if (p.stuck > 1.2) { p.wr = Math.hypot(p.x - ring.x, p.z - ring.z); p.wa = Math.atan2(p.z - ring.z, p.x - ring.x); p.stuck = 0; }
+          else if (d > 0.45) { dir = Math.atan2(tx - p.x, tz - p.z); want = Math.min(p.v * 1.2, d * 1.6 + 0.3); p.act = 'idle'; }
+          else {
+            dir = Math.atan2(ring.x - p.x, ring.z - p.z); want = 0; p.timer -= dt;
+            if (p.timer <= 0) { p.timer = rr(1.5, 4); p.act = ['fold', 'idle', 'agree', 'headShake', 'no', 'yes', 'fold', 'talkI'][(R() * 8) | 0]; }
+          }
+          break;
+        }
         case 'flee':
           p.act = 'idle';
           p.timer -= dt; dir = Math.atan2(p.fx, p.fz); want = 4.2;
-          if (p.timer <= 0) { p.mode = 'stand'; p.timer = rr(2, 6); p.look = ang(dir + Math.PI); }
+          if (p.timer <= 0) { p.mode = 'stand'; p.timer = rr(2, 6); p.look = ang(dir + Math.PI); p.dive = null; }
           break;
         case 'stagger':
           p.act = 'idle'; if (p.y < W.heightAt(p.x, p.z) - 0.1) p.y = W.heightAt(p.x, p.z);
@@ -432,22 +495,48 @@ export class Crowd {
           const dx = player.x - p.x, dz = player.z - p.z, d = Math.hypot(dx, dz);
           if (d > 25) { p.mode = 'stand'; p.timer = 3; break; }
           dir = Math.atan2(dx, dz);
-          want = d > 1.22 ? Math.min(2.35, (d - 1.03) * 2.4) : 0;
+          // Street-fight rhythm: circle at arm's length, step in and throw a 1-3 punch combination, back off,
+          // circle the other way. The footwork itself is solved by the avatar (feet planted, quick steps).
+          const ux = dx / (d || 1), uz = dz / (d || 1);
+          p.ft = (p.ft ?? rr(0.4, 1.2)) - dt;
+          let radial = 0, lateral = 0;
+          if (d > 2.6) { want = Math.min(2.35, (d - 1.03) * 2.4); p.fs = 'circle'; }
+          else {
+            want = 0;
+            p.fs ||= 'circle'; p.sd ||= R() < 0.5 ? 1 : -1;
+            const range = p.fs === 'in' ? 1.0 : p.fs === 'out' ? 1.9 : 1.55 + Math.sin(t * 1.3 + p.ph * 9) * 0.12;
+            radial = THREE.MathUtils.clamp((d - range) * 2.4, -1.3, 1.5);
+            if (p.fs === 'circle') {
+              lateral = p.sd * (0.55 + 0.25 * Math.sin(t * 2.1 + p.ph * 5));
+              if (R() < dt * 0.6) p.sd = -p.sd;
+              if (p.ft <= 0) { p.fs = 'in'; p.ft = 2.2; p.combo = 1 + ((R() * 3) | 0); }
+            } else if (p.fs === 'out') {
+              lateral = p.sd * 0.3;
+              if (p.ft <= 0) { p.fs = 'circle'; p.ft = rr(0.5, 1.6); p.sd = R() < 0.5 ? 1 : -1; }
+            } else if ((p.combo <= 0 && !(p.hitAt > 0) && p.cd < 0.05) || p.ft <= 0) { p.fs = 'out'; p.ft = rr(0.45, 0.9); }
+          }
           const facing = Math.abs(ang(dir - p.yaw)) < 0.46;
           const clear = d < 1.3 && facing && Math.abs(p.y - player.y) < 0.7
             && !this.blockedStrike(p.x, p.z, player.x, player.z, p.y, [...parked, ...traffic.near(p.x, p.z, 5)]);
-          if (clear && p.cd <= 0) {
-            p.cd = PUNCH_LENGTH + rr(0.24, 0.72); p.doPunch = p.pside = -(p.pside || 1); p.hitAt = PUNCH_CONTACT;
+          if (clear && p.cd <= 0 && (p.fs === 'in' && p.combo > 0 || p.fs === 'circle' && d < 1.15 && R() < dt * 3)) {
+            p.combo--;
+            // quick doubles inside a combination, a breath between combinations
+            p.cd = PUNCH_LENGTH + (p.combo > 0 ? rr(0.02, 0.14) : rr(0.25, 0.6)); p.doPunch = p.pside = -(p.pside || 1); p.hitAt = PUNCH_CONTACT;
           }
           if (p.hitAt > 0) {
-            want = 0;
-            p.hitAt -= dt;
+            p.hitAt -= dt; radial = Math.max(radial, 0); lateral *= 0.3;
             if (p.hitAt <= 0 && clear) contacts.push(p);
           }
+          // slide (not walk) around the opponent while still facing him
+          const sx = ux * radial + uz * lateral, sz = uz * radial - ux * lateral, k = 1 - Math.exp(-dt * 7);
+          p.svx = THREE.MathUtils.lerp(p.svx || 0, sx, k); p.svz = THREE.MathUtils.lerp(p.svz || 0, sz, k);
+          p.x += p.svx * dt; p.z += p.svz * dt; this.clamp(p);
           break;
         }
       }
-      if (p.mode === 'stand' || p.mode === 'sit' || p.mode === 'follow') {
+      if (p.seeCar && (p.mode === 'stand' || p.mode === 'sit' || p.mode === 'watch')) {
+        p.head = Math.max(-1.2, Math.min(1.2, ang(Math.atan2(p.seeCar.x - p.x, p.seeCar.z - p.z) - p.yaw)));
+      } else if (p.mode === 'stand' || p.mode === 'sit' || p.mode === 'follow' || p.mode === 'watch') {
         if (player && Math.abs(player.z - p.z) < 7 && Math.hypot(player.x - p.x, player.z - p.z) < 6) p.head = Math.max(-1.1, Math.min(1.1, ang(Math.atan2(player.x - p.x, player.z - p.z) - p.yaw)));
         else if (!p.G && R() < dt * 0.3) p.head = R() < 0.5 ? 0 : rr(-0.9, 0.9);
       } else p.head = 0;

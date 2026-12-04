@@ -43,7 +43,7 @@ These are retargeted onto the avatars above; only the skeleton motion is used, r
 - "man sitting" by Ace-of_spades
 
 ## Quaternius Universal Animation Library (CC0)
-`assets/anims/ual1.glb` and `ual2.glb` are trimmed from it: rail lean, fold arms, eating, crouch, seated talk, formal walk, yes/no, phone idle.
+`assets/anims/ual1.glb` and `ual2.glb` are trimmed from it (Universal Animation Library 1 and 2, Standard, by Quaternius, CC0 1.0): rail lean, fold arms, eating, crouch, seated talk, formal walk, yes/no, phone idle, second idle loop (Idle_Loop), punches (Punch_Jab, Punch_Cross, Melee_Hook), hit reactions (Hit_Chest, Hit_Head), knock-back and fall (Hit_Knockback, Death01), get-up (LayToIdle), and the dive-roll used to dodge cars (Roll; Jump_Start and Jump_Land are baked as well). Fight footwork, the stance, lunges and the guard are procedural IK layered on these clips.
 
 ## Poly Haven (CC0)
 - Tree: tree_small_02 by Rico Cilliers (thinned LOD1)
