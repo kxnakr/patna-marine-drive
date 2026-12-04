@@ -98,7 +98,8 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
 
   // ---------- city ----------
   const streets = decodeStreets(osm.streets);
-  const osmB = decodeBuildings(osm.buildings);
+  // Microsoft detections inside the river polygon are boats / sand-bar huts that fall in the water: drop them
+  const osmB = decodeBuildings(osm.buildings).filter((b, k) => osm.buildings[k][2] < 2 || land.classAt(b.pts[0][0], b.pts[0][1]) !== 1);
   const cityT = new Tiles(500);
   buildStreets(streets, cityT, (x, z) => terrain.at(x, z));
   // with the Microsoft footprints in the data the real fabric is complete: infill only on request (?fill=1)
@@ -110,7 +111,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   for (const c of cws) for (let i = 0; i + 4 < c.n; i += 4) streetGrid.addBox(Math.min(c.x[i], c.x[i + 4]), Math.min(c.z[i], c.z[i + 4]), Math.max(c.x[i], c.x[i + 4]), Math.max(c.z[i], c.z[i + 4]), [c.x[i], c.z[i], c.x[i + 4], c.z[i + 4]]);
   const { signs, extra } = placeSigns(osm.poi.pois, [...osmB, ...fill], streetGrid, R);
   const allB = [...osmB, ...fill, ...extra];
-  const tanks = buildBuildings(allB, cityT, R);
+  const tanks = buildBuildings(allB, cityT, R, (x, z) => terrain.at(x, z));
   const ghatT = new Tiles(500);
   const ghatZones = buildGhats(osm.poi.ghats, land, terrain, ghatT);
   const shopTex = shopTextures();
@@ -291,10 +292,15 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   // ---------- zones: real ghats and neighbourhoods ----------
   const places = osm.poi.places.filter((p) => /suburb|neighbourhood|quarter|locality/.test(p.k));
   const ghatNames = osm.poi.ghats;
+  // well-known landmarks name the area around them (markets, maidans, hospitals, colleges)
+  const landmarks = osm.poi.pois.filter((p) => /market|maidan|chowk|hospital|college|university|park|stadium|mandir|masjid|gurudwara|church/i.test(p.n) && p.n.length < 34);
   W.zoneAt = (z, x) => {
     let gb = null, gd = 420;
     for (const g of ghatNames) { const d = Math.hypot(g.x - x, g.z - z); if (d < gd) { gd = d; gb = g; } }
     if (gb) return gb.n;
+    let lb = null, ld = 450;
+    for (const p of landmarks) { const d = Math.hypot(p.x - x, p.z - z); if (d < ld) { ld = d; lb = p; } }
+    if (lb) return lb.n;
     let pb = null, pd = 2600;
     for (const p of places) { const d = Math.hypot(p.x - x, p.z - z); if (d < pd) { pd = d; pb = p; } }
     return pb ? pb.n : 'JP Ganga Path';

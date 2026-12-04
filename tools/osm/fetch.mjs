@@ -33,6 +33,8 @@ const LAYERS = {
   poi: `nwr[name][~"^(shop|amenity|tourism|leisure|historic|office|healthcare|craft|man_made|building)$"~"."](${B});
         nwr[name~"ghat",i](${B});
         node[place~"^(suburb|neighbourhood|quarter|locality|village|hamlet)$"](${B});`,
+  // the Ganga itself is mapped as many closed water=river ways: fetch them unclipped
+  river: `way[natural=water][water~"^(river|oxbow|canal)$"](${B}); way[waterway=riverbank](${B}); way[natural=sand](${B}); way[natural=wetland](${B});`,
   // river, sand bars, parks, maidans, institutional campuses
   land: `nwr[natural~"^(water|sand|wetland|beach|scrub|grassland)$"](${B});
          nwr[waterway=riverbank](${B});
@@ -42,7 +44,7 @@ const LAYERS = {
          nwr[amenity~"^(university|college|school|hospital)$"](${B});`,
 };
 const SPLIT = { buildings: 12, streets: 1, poi: 2, land: 1 };
-const OUT = { roads: 'geom', bridges: 'geom', streets: 'geom', buildings: 'geom', poi: 'center tags', land: `geom(${B})` };
+const OUT = { river: 'geom', roads: 'geom', bridges: 'geom', streets: 'geom', buildings: 'geom', poi: 'center tags', land: `geom(${B})` };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function overpass(q) {

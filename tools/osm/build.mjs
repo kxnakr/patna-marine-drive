@@ -403,7 +403,8 @@ const classOf = (t) => {
   return 0;
 };
 const ORDER = [7, 6, 3, 4, 8, 5, 1, 2];
-const feats = load('land').map((e) => ({ e, c: classOf(e.tags || {}) })).filter((f) => f.c);
+const river = load('river'), riverIds = new Set(river.map((e) => e.type + e.id));   // unclipped water / sand ways
+const feats = [...river, ...load('land').filter((e) => !riverIds.has(e.type + e.id))].map((e) => ({ e, c: classOf(e.tags || {}) })).filter((f) => f.c);
 const counts = {};
 for (const cls of ORDER) for (const { e, c } of feats) {
   if (c !== cls) continue;

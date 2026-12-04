@@ -208,12 +208,14 @@ export function infill({ buildings, streets, land, road, R, citySide, maxDist = 
   return out;
 }
 
-export function buildBuildings(list, T, R) {
+export function buildBuildings(list, T, R, groundAt = null) {
   const col = new THREE.Color(), tanks = [];
   for (const b of list) {
     col.setHex(b.type === 5 ? (R() < 0.5 ? 0xf0e6d2 : 0xe6b36a) : b.type === 4 ? 0x9a978f : PALETTE[(R() * PALETTE.length) | 0]);
     col.multiplyScalar(0.9 + R() * 0.14);
-    b.seed = Math.floor(R() * 4); const [cx, cz] = extrude(T, b, col);
+    b.seed = Math.floor(R() * 4);
+    let base = GROUND - 0.4; if (groundAt) for (const [x, z] of b.pts) base = Math.min(base, groundAt(x, z) - 0.4);
+    const [cx, cz] = extrude(T, b, col, base);
     if ((b.type === 0 || b.type === 1 || b.type === 2) && R() < 0.62 && inside(b.pts, cx, cz)) tanks.push([cx + (R() - 0.5) * 2, GROUND + b.h, cz + (R() - 0.5) * 2]);
   }
   return tanks;
@@ -279,12 +281,12 @@ export function placeSigns(pois, buildings, streetGrid, R) {
     }
     used.set(pick.b, (used.get(pick.b) || 0) + 1);
     const slot = used.get(pick.b) - 1;
-    const width = Math.min(pick.L - 0.6, Math.max(2.6, 1.6 + p.n.length * 0.36), 9);
+    const width = Math.min(pick.L - 0.6, Math.max(3.2, 2 + p.n.length * 0.46), 11);
     let t = Math.max(width / 2 + 0.2, Math.min(pick.L - width / 2 - 0.2, pick.t));
     const x = pick.ax + pick.ux * t + pick.nx * 0.18, z = pick.az + pick.uz * t + pick.nz * 0.18;
-    const yBase = GROUND + 3.0 + slot * 1.35;
+    const yBase = GROUND + 3.1 + slot * 1.7;
     if (yBase + 1.2 > GROUND + pick.b.h) continue;
-    signs.push({ p, x, z, y: yBase, w: width, h: 1.15, nx: pick.nx, nz: pick.nz, col: colourFor(p, R) });
+    signs.push({ p, x, z, y: yBase, w: width, h: 1.5, nx: pick.nx, nz: pick.nz, col: colourFor(p, R) });
   }
   return { signs, extra };
 }
