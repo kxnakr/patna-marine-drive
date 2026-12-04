@@ -22,6 +22,7 @@ import { occupants, seatedPerson } from './assets.js';
 
 // World bounds for anything on the ground. Returns push or null.
 export function bounds(x, z, r, world, foot, prevX) {
+  if (world.bounds) return world.bounds(x, z, r, foot, prevX);   // real-scale map (src/realmap)
   let nx = x, nz = z;
   const az = Math.abs(z), sz = Math.sign(z) || 1;
   const ghat = C.GHATS.find((g) => Math.abs(z - g.z) < g.len / 2 - r);
@@ -190,7 +191,7 @@ export class PlayerVehicle {
     const oldX = this.x, oldZ = this.z, oldYaw = this.yaw;
     const forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw);
     const lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw);
-    const offRoad = Math.abs(this.x) > 12.8 && Math.abs(this.z) < C.ZEND - 30;
+    const offRoad = world.offRoad ? world.offRoad(this.x, this.z) : Math.abs(this.x) > 12.8 && Math.abs(this.z) < C.ZEND - 30;
     const vmax = P.maxV * (offRoad ? 0.55 : 1);
     const pedal = throttle && !brake ? 1 : 0;
     this.pedal = THREE.MathUtils.lerp(this.pedal, pedal, 1 - Math.exp(-dt * (pedal ? 5.4 : 9.0)));
