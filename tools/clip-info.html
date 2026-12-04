@@ -1,0 +1,26 @@
+<!doctype html><html><body>
+<script type="importmap">{"imports":{"three":"../lib/three.module.min.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../lib/addons/GLTFLoader.js';
+const g = await new GLTFLoader().loadAsync('../assets/models/Xbot.glb');
+const out = {};
+for (const c of g.animations) {
+  const t = c.tracks.filter((t) => /position/.test(t.name)).map((t) => { const v = t.values, n = v.length / 3; let mn = [1e9,1e9,1e9], mx = [-1e9,-1e9,-1e9]; for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], v[i*3+k]); mx[k] = Math.max(mx[k], v[i*3+k]); } return t.name + ' ' + mn.map(x=>x.toFixed(2)) + ' / ' + mx.map(x=>x.toFixed(2)) + ' first ' + [v[0],v[1],v[2]].map(x=>x.toFixed(2)) + ' last ' + [v[v.length-3],v[v.length-2],v[v.length-1]].map(x=>x.toFixed(2)); });
+  out[c.name] = { dur: c.duration.toFixed(2), pos: t };
+}
+// foot travel during walk: measure toe z relative to hips over cycle
+let hips; g.scene.traverse((o) => { if (o.isBone && /Hips$/.test(o.name)) hips = o; });
+let foot; g.scene.traverse((o) => { if (o.isBone && /LeftToeBase$/.test(o.name)) foot = o; });
+const sc = g.scene; sc.updateMatrixWorld(true);
+const base = new THREE.Vector3(); hips.getWorldPosition(base);
+out.hipsWorld = base.toArray().map(x=>x.toFixed(2)); out.scale = g.scene.children.map(c=>c.name+':'+c.scale.toArray().map(x=>x.toFixed(3)));
+for (const name of ['walk', 'run']) {
+  const m = new THREE.AnimationMixer(sc); const a = m.clipAction(g.animations.find((c) => c.name === name)); a.play();
+  const c = a.getClip(); let mn = 1e9, mx = -1e9; const v = new THREE.Vector3(), h = new THREE.Vector3();
+  for (let i = 0; i <= 60; i++) { m.setTime(c.duration * i / 60); sc.updateMatrixWorld(true); foot.getWorldPosition(v); hips.getWorldPosition(h); mn = Math.min(mn, v.z - h.z); mx = Math.max(mx, v.z - h.z); }
+  out[name + 'Stride'] = { range: (mx - mn).toFixed(3), speedEst: (2 * (mx - mn) / c.duration).toFixed(3) };
+  m.stopAllAction(); m.uncacheRoot(sc);
+}
+document.title = JSON.stringify(out); window.__ready = true;
+</script></body></html>

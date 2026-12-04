@@ -1,0 +1,21 @@
+<!doctype html><html><body style="margin:0"><canvas id="c"></canvas>
+<script type="importmap">{"imports":{"three":"../lib/three.module.min.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../lib/addons/GLTFLoader.js';
+import { RGBELoader } from '../lib/addons/RGBELoader.js';
+const Q = new URLSearchParams(location.search);
+const r = new THREE.WebGLRenderer({ canvas: c, antialias: true, preserveDrawingBuffer: true }); r.setSize(innerWidth, innerHeight); r.toneMapping = THREE.ACESFilmicToneMapping;
+const s = new THREE.Scene(); s.background = new THREE.Color(0xb8c4cc);
+const pm = new THREE.PMREMGenerator(r); s.environment = pm.fromEquirectangular(await new RGBELoader().loadAsync('../assets/hdri/kloppenheim_06_puresky.hdr')).texture;
+const d = new THREE.DirectionalLight(0xfff0dd, 3); d.position.set(5, 10, 6); s.add(d);
+const g = await new GLTFLoader().loadAsync('../assets/models/' + Q.get('glb') + '.glb');
+const box = new THREE.Box3().setFromObject(g.scene), size = box.getSize(new THREE.Vector3());
+g.scene.traverse((o) => { if (o.isMesh) console.log(o.name, o.material.name, o.material.transparent, o.material.alphaTest, o.geometry.attributes.position.count); });
+const n = +(Q.get('n') || 1);
+for (let i = 0; i < n; i++) { const k = g.scene.clone(); k.position.x = (i - (n - 1) / 2) * size.x * 1.1; s.add(k); }
+s.add(new THREE.Mesh(new THREE.PlaneGeometry(200, 200).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x777766 })));
+const cam = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 500);
+const R = Math.max(size.y, size.x * n * 0.6) * 1.9; cam.position.set(R * 0.6, size.y * 0.8, R * 0.8); cam.lookAt(0, size.y * 0.45, 0);
+r.render(s, cam); window.__ready = true;
+</script></body></html>

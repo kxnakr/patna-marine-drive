@@ -1,0 +1,87 @@
+import * as C from './config.js';
+
+const $ = (id) => document.getElementById(id);
+
+export class HUD {
+  constructor() {
+    this.map = $('minimap'); this.mg = this.map.getContext('2d');
+    this.zoneEl = $('zone'); this.zoneSub = $('zoneSub'); this.speedEl = $('spd'); this.unitEl = $('spdBar');
+    this.clockEl = $('clock'); this.promptEl = $('prompt'); this.toastEl = $('toast'); this.modeEl = $('vehName');
+    this.lastZone = ''; this.zoneT = 0; this.toastT = 0;
+  }
+  zone(name, dt) {
+    if (name !== this.lastZone) {
+      this.lastZone = name; this.zoneT = 4.5;
+      this.zoneEl.textContent = name; this.zoneSub.textContent = 'J.P. Ganga Path · Patna';
+    }
+    this.zoneT -= dt;
+    this.zoneEl.parentElement.style.opacity = this.zoneT > 0 ? Math.min(1, this.zoneT) : 0;
+  }
+  toast(msg, t = 2.2) { this.toastEl.textContent = msg; this.toastT = t; }
+  tick(dt) { this.toastT -= dt; this.toastEl.style.opacity = this.toastT > 0 ? Math.min(1, this.toastT * 2) : 0; }
+  speed(kmh, maxKmh, label) {
+    this.speedEl.textContent = Math.round(kmh);
+    this.unitEl.style.width = Math.min(100, kmh / maxKmh * 100) + '%';
+    this.modeEl.textContent = label;
+  }
+  clock(night, gold = 0) {
+    this.clockEl.textContent = night > 0.5 ? '9:40 PM' : gold > 0.5 ? '5:45 PM' : '4:20 PM';
+  }
+  prompt(text) { this.promptEl.textContent = text || ''; this.promptEl.style.opacity = text ? 1 : 0; }
+
+  minimap(px, pz, heading, traffic, parked, walker) {
+    const g = this.mg, S = this.map.width, sc = 0.6; // px per metre
+    g.save();
+    g.clearRect(0, 0, S, S);
+    g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); g.clip();
+    g.fillStyle = '#1d2a1f'; g.fillRect(0, 0, S, S);
+    g.translate(S / 2, S / 2);
+    g.rotate(heading);             // heading-up
+    g.scale(-sc, -sc);             // world +x to the left so the map matches the view
+    g.translate(-px, -pz);
+    // river
+    g.fillStyle = '#16384a'; g.fillRect(26, pz - 400, 600, 800);
+    g.fillStyle = '#5f5a4c'; g.fillRect(12.5, pz - 400, 9.5, 800);
+    // city blocks
+    g.fillStyle = '#2b2b30'; g.fillRect(-400, pz - 400, 375, 800);
+    // carriageways
+    g.fillStyle = '#5b5e66';
+    g.fillRect(-12.5, -C.ROAD_END, 25, C.ROAD_END * 2);
+    for (const cz of [-C.ZEND, C.ZEND]) {
+      g.beginPath(); g.arc(0, cz, C.RING_OUT, 0, Math.PI * 2); g.fill();
+      g.fillRect(-11, cz + Math.sign(cz) * C.RING_OUT - (cz > 0 ? 4 : C.stubLength(cz) - 4), 22, C.stubLength(cz));
+    }
+    // JP Setu + Atal Path off the Digha roundabout, Gandhi Setu over Gai Ghat
+    g.fillRect(C.RING_OUT - 2, -C.ZEND - C.JP_HW, C.JP_END + 400, C.JP_HW * 2);
+    g.fillRect(C.ATAL_END - 400, -C.ZEND - C.ATAL_HW, -C.ATAL_END + 400 - C.RING_OUT + 2, C.ATAL_HW * 2);
+    g.strokeStyle = '#777773'; g.lineWidth = C.PMCH_RAMP.halfWidth * 2;
+    g.beginPath(); g.moveTo(C.PMCH_RAMP.from,C.PMCH_RAMP.z);
+    for (let x = -18; x >= C.PMCH_RAMP.end; x -= 6) g.lineTo(x,C.pmchZ(x));
+    g.stroke();
+    g.fillStyle = '#7a7466'; g.fillRect(C.SETU_FOOT - 400, C.SETU_Z - 10, 3000, 20);
+    g.fillStyle = '#2f5a2c';
+    g.fillRect(-1.5, -C.MEDIAN_END, 3, C.MEDIAN_END * 2);
+    for (const cz of [-C.ZEND, C.ZEND]) { g.beginPath(); g.arc(0, cz, C.RING_IN, 0, Math.PI * 2); g.fill(); }
+    // ghats
+    g.fillStyle = '#c9ab80'; for (const gh of C.GHATS) g.fillRect(22, gh.z - gh.len / 2, 12, gh.len);
+    // traffic
+    for (const v of traffic.vehicles) {
+      if (!v.active || Math.abs(v.z - pz) > 320) continue;
+      g.fillStyle = v.type === 'bike' ? '#c9d3e0' : v.type === 'bus' || v.type === 'truck' ? '#f0b040' : '#e8e8e8';
+      g.fillRect(v.x - 1, v.z - 2, 2, 4);
+    }
+    g.fillStyle = '#58c4ff';
+    for (const p of parked) g.fillRect(p.x - 1.2, p.z - 2.2, 2.4, 4.4);
+    g.restore();
+    // player arrow (always up)
+    g.save(); g.translate(S / 2, S / 2);
+    g.fillStyle = '#ffffff'; g.strokeStyle = '#000'; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(0, -9); g.lineTo(6, 7); g.lineTo(0, 3); g.lineTo(-6, 7); g.closePath(); g.fill(); g.stroke();
+    g.restore();
+    // north-ish marker: river direction
+    g.save(); g.translate(S / 2, S / 2); g.rotate(heading - Math.PI / 2);
+    g.fillStyle = '#7fd0ff'; g.font = 'bold 11px system-ui'; g.textAlign = 'center'; g.fillText('GANGA', 0, -S / 2 + 16);
+    g.restore();
+    void walker;
+  }
+}

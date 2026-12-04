@@ -1,0 +1,234 @@
+import * as THREE from 'three';
+
+const rnd = Math.random;
+function cv(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
+function speckle(g, w, h, n, amt, size = 2) {
+  for (let i = 0; i < n; i++) {
+    const v = (rnd() - 0.5) * amt;
+    g.fillStyle = v > 0 ? `rgba(255,255,255,${v})` : `rgba(0,0,0,${-v})`;
+    const s = 0.6 + rnd() * size;
+    g.fillRect(rnd() * w, rnd() * h, s, s);
+  }
+}
+export function tex(c, { repeat = true, srgb = true, aniso = 8 } = {}) {
+  const t = new THREE.CanvasTexture(c);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = aniso;
+  return t;
+}
+
+// One carriageway, 11 m wide (u: 0 = median edge) x 24 m long (v).
+export function roadTexture() {
+  const W = 512, H = 1024, pxm = W / 11, pzm = H / 24;
+  const [c, g] = cv(W, H);
+  g.fillStyle = '#45464a'; g.fillRect(0, 0, W, H);
+  speckle(g, W, H, 42000, 0.07, 1.3);
+  // tyre polish in lane centres
+  for (const lx of [2.05, 5.75]) {
+    for (const o of [-0.8, 0.8]) {
+      const gr = g.createLinearGradient((lx + o - 0.4) * pxm, 0, (lx + o + 0.4) * pxm, 0);
+      gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(0.5, 'rgba(0,0,0,0.13)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect((lx + o - 0.4) * pxm, 0, 0.8 * pxm, H);
+    }
+  }
+  // patches
+  for (let i = 0; i < 6; i++) { g.fillStyle = `rgba(${rnd() < 0.5 ? '20,20,22' : '90,90,92'},0.07)`; g.fillRect(rnd() * W, rnd() * H, 30 + rnd() * 90, 20 + rnd() * 140); }
+  const line = (x, w, col, dash) => {
+    g.fillStyle = col;
+    if (!dash) { g.fillRect(x * pxm, 0, w * pxm, H); return; }
+    for (let z = 0; z < 24; z += 8) g.fillRect(x * pxm, (z + 1) * pzm, w * pxm, 4 * pzm);
+  };
+  line(0.2, 0.14, '#e8c33a', false);          // median edge (yellow)
+  // paved shoulder beyond the edge line (2 lanes each way, like the real Ganga Path)
+  g.fillStyle = 'rgba(120,112,100,0.22)'; g.fillRect(7.75 * pxm, 0, 3.25 * pxm, H);
+  line(10.62, 0.15, '#e9e9e2', false);        // kerb-side edge
+  line(7.6, 0.15, '#e9e9e2', false);          // edge line
+  line(3.83, 0.14, '#e4e4dc', true);          // lane divider
+  // worn paint
+  speckle(g, W, H, 7500, 0.14, 1.4);
+  return tex(c);
+}
+
+export function asphaltTexture() {
+  const [c, g] = cv(512, 512);
+  g.fillStyle = '#45464a'; g.fillRect(0, 0, 512, 512);
+  speckle(g, 512, 512, 30000, 0.22, 2);
+  return tex(c);
+}
+
+// Interlocking pavers, 2 m x 2 m tile
+export function pavingTexture(a = '#9a5a4a', b = '#8d8d88') {
+  const [c, g] = cv(256, 256);
+  g.fillStyle = '#5a554f'; g.fillRect(0, 0, 256, 256);
+  const bw = 32, bh = 16;
+  for (let y = 0; y < 256; y += bh) for (let x = -(y / bh % 2) * bw / 2; x < 256; x += bw) {
+    const band = Math.floor(y / 64) % 2;
+    const col = new THREE.Color(band ? a : b).offsetHSL(0, 0, (rnd() - 0.5) * 0.06);
+    g.fillStyle = '#' + col.getHexString(); g.fillRect(x + 1, y + 1, bw - 2, bh - 2);
+  }
+  speckle(g, 256, 256, 5000, 0.25, 1.5);
+  return tex(c);
+}
+
+export function groundTexture() {
+  const [c, g] = cv(512, 512);
+  g.fillStyle = '#5c5a3c'; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 160; i++) {
+    const r = 20 + rnd() * 70, x = rnd() * 512, y = rnd() * 512;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    const col = rnd() < 0.5 ? '70,92,44' : '120,104,78';
+    gr.addColorStop(0, `rgba(${col},0.55)`); gr.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  speckle(g, 512, 512, 40000, 0.3, 2);
+  return tex(c);
+}
+
+export function grassTexture() {
+  const [c, g] = cv(256, 256);
+  g.fillStyle = '#3f6a2c'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = `hsl(${85 + rnd() * 30},${40 + rnd() * 25}%,${18 + rnd() * 22}%)`;
+    g.fillRect(rnd() * 256, rnd() * 256, 1, 2 + rnd() * 3);
+  }
+  return tex(c);
+}
+
+export function stoneTexture() {
+  const [c, g] = cv(256, 256);
+  g.fillStyle = '#7c7468'; g.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 32) for (let x = (y / 32 % 2) * 24; x < 256; x += 48) {
+    g.fillStyle = `hsl(35,${8 + rnd() * 8}%,${36 + rnd() * 14}%)`; g.fillRect(x + 1, y + 1, 46, 30);
+  }
+  speckle(g, 256, 256, 6000, 0.3, 2);
+  return tex(c);
+}
+
+// Kerb stripes: one stripe pair per 2 m (u)
+export function kerbTexture(a = '#f2f2ec', b = '#1d1d1d') {
+  const [c, g] = cv(64, 16);
+  g.fillStyle = a; g.fillRect(0, 0, 32, 16); g.fillStyle = b; g.fillRect(32, 0, 32, 16);
+  speckle(g, 64, 16, 300, 0.25, 1);
+  return tex(c);
+}
+
+// Building facade, 8 x 8 cells of 3 m. Returns { map, emissive }.
+export function facadeTextures() {
+  const S = 512, cell = 64;
+  const [c, g] = cv(S, S); const [e, ge] = cv(S, S);
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, S, S);
+  speckle(g, S, S, 30000, 0.12, 3);
+  // rain stains
+  for (let i = 0; i < 40; i++) { const x = rnd() * S; const gr = g.createLinearGradient(0, 0, 0, 60); gr.addColorStop(0, 'rgba(60,50,40,0.18)'); gr.addColorStop(1, 'rgba(60,50,40,0)'); g.fillStyle = gr; g.save(); g.translate(x, Math.floor(rnd() * 8) * cell + 50); g.fillRect(0, 0, 3 + rnd() * 6, 60); g.restore(); }
+  ge.fillStyle = '#000'; ge.fillRect(0, 0, S, S);
+  const warm = ['#ffd28a', '#ffe3a8', '#fff2d8', '#e8f4ff', '#ffc070', '#bfe0ff'];
+  for (let r = 0; r < 8; r++) for (let q = 0; q < 8; q++) {
+    const x = q * cell, y = r * cell;
+    // floor slab line
+    g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(0, y + cell - 4, S, 3);
+    const kind = rnd();
+    const wx = x + 14, wy = y + 16, ww = 36, wh = 30;
+    if (kind < 0.12) { // balcony
+      g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(x + 6, y + 40, 52, 4);
+      g.fillStyle = '#2a2c30'; g.fillRect(wx, wy, ww, wh); g.fillStyle = 'rgba(30,30,30,0.6)';
+      for (let k = 0; k < 6; k++) g.fillRect(x + 8 + k * 9, y + 44, 2, 16);
+    } else {
+      g.fillStyle = '#2a3038'; g.fillRect(wx, wy, ww, wh);
+      g.fillStyle = 'rgba(160,190,210,0.25)'; g.fillRect(wx + 2, wy + 2, ww / 2 - 3, wh - 4);
+      g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(wx - 3, wy - 4, ww + 6, 4); // chajja
+      g.fillStyle = 'rgba(40,40,40,0.5)'; for (let k = 0; k < 5; k++) g.fillRect(wx + 3 + k * 7, wy, 1.5, wh); // grill
+    }
+    if (rnd() < 0.18) { g.fillStyle = '#d8d8d2'; g.fillRect(wx + ww - 6, wy + wh - 10, 16, 12); } // AC unit
+    if (rnd() < 0.42) {
+      ge.fillStyle = warm[(rnd() * warm.length) | 0]; ge.globalAlpha = 0.55 + rnd() * 0.45;
+      ge.fillRect(wx + 1, wy + 1, ww - 2, wh - 2); ge.globalAlpha = 1;
+      ge.fillStyle = 'rgba(0,0,0,0.5)'; for (let k = 0; k < 5; k++) ge.fillRect(wx + 3 + k * 7, wy, 1.5, wh);
+    }
+  }
+  return { map: tex(c), emissive: tex(e) };
+}
+
+export function glowTexture() {
+  const [c, g] = cv(128, 128);
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.55)');
+  gr.addColorStop(0.6, 'rgba(255,255,255,0.14)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  return tex(c, { repeat: false, srgb: false });
+}
+export function dotTexture() {
+  const [c, g] = cv(64, 64);
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.18, 'rgba(255,255,255,0.9)');
+  gr.addColorStop(0.45, 'rgba(255,255,255,0.2)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return tex(c, { repeat: false, srgb: false });
+}
+// Headlight beam on the ground: origin at bottom (v=0), spreading toward v=1.
+export function beamTexture() {
+  const [c, g] = cv(128, 256);
+  for (let y = 0; y < 256; y++) {
+    const t = y / 255, half = 10 + t * 54, a = Math.pow(1 - t, 1.4) * Math.min(1, t * 6);
+    const gr = g.createLinearGradient(64 - half, 0, 64 + half, 0);
+    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, `rgba(255,255,255,${a})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 255 - y, 128, 1);
+  }
+  return tex(c, { repeat: false, srgb: false });
+}
+// Vertical light streak reflected on water
+export function streakTexture() {
+  const [c, g] = cv(32, 256);
+  for (let y = 0; y < 256; y++) {
+    const a = Math.pow(1 - y / 255, 1.6) * (0.6 + 0.4 * Math.sin(y * 0.9) * Math.sin(y * 0.23));
+    const gr = g.createLinearGradient(0, 0, 32, 0);
+    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, `rgba(255,255,255,${Math.max(0, a)})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, y, 32, 1);
+  }
+  return tex(c, { repeat: false, srgb: false });
+}
+
+export function waterNormal() {
+  const S = 256; const [c, g] = cv(S, S);
+  const img = g.createImageData(S, S);
+  const h = new Float32Array(S * S);
+  for (let k = 0; k < 7; k++) {
+    const fx = (1 + (rnd() * 6 | 0)), fy = (1 + (rnd() * 6 | 0)), ph = rnd() * 6.28, amp = 1 / (1 + k * 0.6);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) h[y * S + x] += Math.sin((x * fx + y * fy) / S * 6.283 * 2 + ph) * amp;
+  }
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const dx = h[y * S + (x + 1) % S] - h[y * S + (x + S - 1) % S];
+    const dy = h[((y + 1) % S) * S + x] - h[((y + S - 1) % S) * S + x];
+    const n = new THREE.Vector3(-dx * 0.6, -dy * 0.6, 1).normalize();
+    const i = (y * S + x) * 4;
+    img.data[i] = (n.x * 0.5 + 0.5) * 255; img.data[i + 1] = (n.y * 0.5 + 0.5) * 255; img.data[i + 2] = (n.z * 0.5 + 0.5) * 255; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return tex(c, { srgb: false });
+}
+
+// Text board. Returns a texture.
+export function signTexture(lines, { w = 512, h = 128, bg = '#0b4f9c', fg = '#ffffff', border = '#ffffff', font = 'bold 56px "Helvetica Neue", Arial, sans-serif', sub = null } = {}) {
+  const [c, g] = cv(w, h);
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  if (border) { g.strokeStyle = border; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16); }
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const n = lines.length;
+  lines.forEach((ln, i) => {
+    g.font = (typeof font === 'function') ? font(i) : font;
+    g.fillText(ln, w / 2, h * (i + 0.5) / n + (sub ? 0 : 0));
+  });
+  const t = tex(c, { repeat: false }); return t;
+}
+
+// Reflective plate for the empty rear plate mount on the authored Thar.
+export function tharPlate() {
+  const [canvas, g] = cv(512, 112);
+  g.fillStyle = '#d8dbd3'; g.fillRect(0,0,512,112);
+  g.strokeStyle = '#474944'; g.lineWidth = 5; g.strokeRect(4,4,504,104);
+  g.fillStyle = '#284f82'; g.fillRect(12,12,47,88);
+  g.fillStyle = '#e0e7e9'; g.textAlign = 'center'; g.font = 'bold 18px system-ui'; g.fillText('IND',35,86);
+  g.fillStyle = '#1d252b'; g.font = 'bold 60px Helvetica, Arial, sans-serif'; g.fillText('BR 01 AS 5472',282,77,414);
+  for (const x of [78,487]) { g.beginPath(); g.arc(x,17,4,0,Math.PI*2); g.fill(); }
+  return tex(canvas,{ repeat:false });
+}

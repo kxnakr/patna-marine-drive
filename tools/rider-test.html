@@ -1,0 +1,39 @@
+<!doctype html><html><body style="margin:0"><div id="loading"></div>
+<canvas id="c"></canvas>
+<script type="importmap">{"imports":{"three":"../lib/three.module.min.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { loadAll, A, VARIANTS } from '../src/assets.js';
+import { bakePose, Avatar } from '../src/people.js';
+const r = new THREE.WebGLRenderer({ canvas: c, antialias: true, preserveDrawingBuffer: true }); r.setSize(1400, 700);
+r.toneMapping = THREE.ACESFilmicToneMapping;
+const s = new THREE.Scene(); s.background = new THREE.Color(0x9aa4ad);
+// fix asset paths relative to tools/
+await loadAll(r);
+s.environment = A.envDay;
+s.add(new THREE.HemisphereLight(0xffffff, 0x445544, 1.2)); const d = new THREE.DirectionalLight(0xffffff, 2.5); d.position.set(3, 6, 4); s.add(d);
+const cam = new THREE.PerspectiveCamera(30, 2, 0.1, 200);
+const mode = new URLSearchParams(location.search).get('m') || 'bikes';
+if (mode === 'parts') {
+  VARIANTS.bike.forEach((n, i) => { const v = A.veh[n];
+    v.parts.forEach((p, j) => { const m = new THREE.Mesh(p.geo, p.mat); m.position.set((i - 1) * 2.4, 0, -j * 2.5); m.rotation.y = 1.2; s.add(m); console.log(n, j, p.mat.name, p.geo.attributes.position.count); }); });
+  cam.position.set(0, 4, 10); cam.lookAt(0, 0.5, -3);
+} else if (mode === 'bikes') {
+  const rider = bakePose(A.people[0], 'ride');
+  VARIANTS.bike.forEach((n, i) => {
+    const v = A.veh[n]; const g = new THREE.Group(); g.position.x = (i - 1) * 2.2; g.rotation.y = 0.9; s.add(g);
+    for (const p of v.parts) g.add(new THREE.Mesh(p.geo, p.mat));
+    const rg = new THREE.Group(); rg.position.set(0, v.H * 0.62, -0.15); g.add(rg);
+    for (const p of rider) rg.add(new THREE.Mesh(p.geo, p.mat));
+    console.log(n, v.L.toFixed(2), v.W.toFixed(2), v.H.toFixed(2), v.wheels.map(w=>w.node+':'+w.z.toFixed(2)+(w.front?'F':'')).join(' '));
+  });
+  cam.position.set(0, 1.6, 9); cam.lookAt(0, 0.8, 0);
+} else {
+  const names = Object.values(VARIANTS).flat(); let x = -names.length * 1.6;
+  names.forEach((n, i) => { const v = A.veh[n]; const g = new THREE.Group(); g.position.set((i % 9 - 4) * 5.2, 0, -Math.floor(i / 9) * 9); g.rotation.y = 0.7; s.add(g);
+    for (const p of v.parts) g.add(new THREE.Mesh(p.geo, p.mat)); });
+  cam.position.set(0, 14, 26); cam.lookAt(0, 0, -10);
+}
+r.render(s, cam);
+window.__ready = true;
+</script></body></html>

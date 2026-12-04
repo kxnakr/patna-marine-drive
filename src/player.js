@@ -1,0 +1,394 @@
+import * as THREE from 'three';
+import * as C from './config.js';
+import { TYPES } from './vehicles.js';
+import { A, lampGlowMat, vehiclePartName } from './assets.js';
+import { Avatar, advanceGait } from './people.js';
+import { contactMaterial, vehicleCaster } from './vehicle-shadows.js';
+import { beamTexture, tharPlate } from './tex.js';
+
+let beamMap, plateMesh;
+function rearPlate() {
+  if (!plateMesh) {
+    const material = new THREE.MeshStandardMaterial({ map: tharPlate(), roughness: .38, metalness: .19 });
+    plateMesh = new THREE.Mesh(new THREE.PlaneGeometry(.51,.112), material);
+    plateMesh.rotation.y = Math.PI;
+    plateMesh.position.set(0,.585,-1.748);
+  }
+  return plateMesh.clone();
+}
+
+import { circleOBB, vehicleBox, boxesOverlap, sameLevel, separatePedestrian } from './collision.js';
+import { occupants, seatedPerson } from './assets.js';
+
+// World bounds for anything on the ground. Returns push or null.
+export function bounds(x, z, r, world, foot, prevX) {
+  let nx = x, nz = z;
+  const az = Math.abs(z), sz = Math.sign(z) || 1;
+  const ghat = C.GHATS.find((g) => Math.abs(z - g.z) < g.len / 2 - r);
+  if (az < C.ZEND - 20) {
+    if (!foot) { if (nx > C.PROM_OUT - 0.3 - r) nx = C.PROM_OUT - 0.3 - r; }
+    else {
+      // the river railing can only be crossed at a ghat; below it is the slope + floodplain down to the water
+      if (prevX !== undefined && !ghat) {
+        if (prevX <= 22 && nx > 21.75 - r) nx = 21.75 - r;
+        else if (prevX > 22 && nx < 22.25 + r) nx = 22.25 + r;
+      }
+      if (nx > C.shoreAt(z) - 1.2) nx = C.shoreAt(z) - 1.2;
+    }
+    if (nx < -16.15 + r) {
+      const axis = C.pmchZ(nx), hw = C.PMCH_RAMP.halfWidth;
+      if (Math.abs(nz-axis) < hw + 2.25 && nx > C.PMCH_RAMP.end - 3) {
+        nz = Math.max(axis-hw+r+.12, Math.min(axis+hw-r-.12,nz));
+        nx = Math.max(C.PMCH_RAMP.end,nx);
+      } else nx = -16.15+r;
+    }
+  } else {
+    const dz = az - C.ZEND, d = Math.hypot(nx, dz), lim = C.RING_OUT + 1.5 - r;
+    const stubMax = C.RING_OUT + C.stubLength(z) - 6, zc = nz + C.ZEND;
+    // the real arms off the Digha roundabout: JP Setu toward the river, Atal Path flyover into the city
+    if (sz < 0 && nx > C.RING_OUT - 1 && Math.abs(zc) < C.JP_HW + 2.5) {
+      nz = -C.ZEND + Math.max(-C.JP_HW + 0.4 + r, Math.min(C.JP_HW - 0.4 - r, zc)); nx = Math.min(nx, C.JP_END);
+      return nx === x && nz === z ? null : { x: nx - x, z: nz - z };
+    }
+    if (sz < 0 && nx < -C.RING_OUT + 1 && Math.abs(zc) < C.ATAL_HW + 2.5) {
+      nz = -C.ZEND + Math.max(-C.ATAL_HW + 0.4 + r, Math.min(C.ATAL_HW - 0.4 - r, zc)); nx = Math.max(nx, C.ATAL_END);
+      return nx === x && nz === z ? null : { x: nx - x, z: nz - z };
+    }
+    const inStub = Math.abs(nx) <= 10.6 - r && dz >= 0 && dz <= stubMax;
+    if (!inStub && d > lim) {
+      if (dz > C.RING_OUT - 6) { nx = Math.max(-10.6 + r, Math.min(10.6 - r, nx)); if (dz > stubMax) nz = sz * (C.ZEND + stubMax); }
+      else { const k = lim / d; nx = nx * k; nz = sz * (C.ZEND + dz * k); }
+    }
+    if (dz > stubMax) nz = sz * (C.ZEND + stubMax);
+  }
+  for (const c of world.circles) {
+    const dx = nx - c.x, dz = nz - c.z, d = Math.hypot(dx, dz), m = c.r + r;
+    if (d < m && d > 1e-6) { nx = c.x + dx / d * m; nz = c.z + dz / d * m; }
+  }
+  if (nx === x && nz === z) return null;
+  return { x: nx - x, z: nz - z };
+}
+
+// ---------- the drivable vehicle ----------
+export class PlayerVehicle {
+  constructor(scene, type, variant, options = {}) {
+    this.type = type; this.P = TYPES[type]; this.variant = variant;
+    const vd = A.veh[variant]; this.dims = { L: vd.L, W: vd.W, H: vd.H };
+    this.group = new THREE.Group();
+    this.chassis = new THREE.Group();
+    this.body = new THREE.Group();
+    this.chassis.add(this.body);
+    this.group.add(this.chassis);
+    const detailed = options.detailed !== false && vd.hi;
+    this.detailed = Boolean(detailed);
+    this.trafficOnly = !!options.traffic;
+    this.paint = new Map();
+    const wheelSet = new Set(vd.wheels.map((w) => w.node));
+    const src = (detailed || vd.node).clone(true);
+    src.position.set(0, 0, 0); src.rotation.set(0, 0, 0); src.scale.set(1, 1, 1); src.updateMatrixWorld(true);
+    this.headMat = new THREE.MeshStandardMaterial({ color: 0xaab1ae, roughness: .22, metalness: .48, emissive: 0xffe7c8 });
+    this.tailMat = new THREE.MeshStandardMaterial({ color: 0x801014, roughness: .21, metalness: .22, emissive: 0xff2a13 });
+    const wheelObjs = [], silhouette = A.shadows.get(variant);
+    src.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = !silhouette && !o.material.transparent;
+      o.receiveShadow = !o.material.transparent;
+      if (this.trafficOnly && o.material.userData.paint && !o.material.map) {
+        if (!this.paint.has(o.material)) this.paint.set(o.material, o.material.clone());
+        o.material = this.paint.get(o.material);
+      }
+      const k = vehiclePartName(o, src);
+      if (k === 'head' || k === 'tail') {
+        o.material = k === 'head' ? this.headMat : this.tailMat;
+        o.castShadow = false;
+      }
+      if (wheelSet.has(k)) wheelObjs.push(o);
+      if (type === 'bike' && !wheelSet.has(o.name.split('_')[0]) && (k === 'rider' || /component|^Motor/.test(o.material.name))) (this.riderMeshes ||= []).push(o);
+    });
+    // wheels go on the chassis group (no body roll), each under a pivot at its centre
+    const wheelBounds = new Map();
+    const meshBox = new THREE.Box3();
+    for (const o of wheelObjs) {
+      const key = vehiclePartName(o, src);
+      if (!wheelBounds.has(key)) wheelBounds.set(key, new THREE.Box3());
+      o.geometry.computeBoundingBox();
+      wheelBounds.get(key).union(meshBox.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld));
+    }
+    const tireBase = Math.min(...[...wheelBounds.values()].map((b) => b.min.y));
+    this.lift = wheelBounds.size ? 0.027 - tireBase : vd.lift;
+    this.wheels = vd.wheels.filter((w) => wheelBounds.has(w.node)).map((w) => {
+      const bb = wheelBounds.get(w.node);
+      const pivot = new THREE.Group();
+      bb.getCenter(pivot.position);
+      const spin = new THREE.Group();
+      pivot.add(spin); this.chassis.add(pivot);
+      for (const o of wheelObjs) {
+        if (vehiclePartName(o, src) !== w.node) continue;
+        const m = o.matrixWorld.clone().premultiply(new THREE.Matrix4().makeTranslation(-pivot.position.x, -pivot.position.y, -pivot.position.z));
+        o.removeFromParent();
+        m.decompose(o.position, o.quaternion, o.scale);
+        spin.add(o);
+      }
+      return { pivot, mesh: spin, front: w.front, r: (bb.max.y - bb.min.y) / 2 };
+    });
+    const front = this.wheels.filter((w) => w.front), back = this.wheels.filter((w) => !w.front);
+    this.frontAxle = front.length ? front.reduce((n, w) => n + w.pivot.position.z, 0) / front.length : vd.L * 0.31;
+    this.backAxle = back.length ? back.reduce((n, w) => n + w.pivot.position.z, 0) / back.length : -vd.L * 0.31;
+    this.wheelbase = Math.max(1.1, this.frontAxle - this.backAxle);
+    this.body.add(src);
+    if ((variant === 'Thar' || variant === 'Roxx') && !this.trafficOnly) this.body.add(rearPlate());
+    if (silhouette) this.body.add(vehicleCaster(silhouette));
+    if (!this.trafficOnly) {
+      const geometry = new THREE.PlaneGeometry(vd.W * 1.55, vd.L * 1.30).rotateX(-Math.PI / 2);
+      this.contact = new THREE.Mesh(geometry, contactMaterial());
+      this.contact.position.y = .046;
+      this.group.add(this.contact);
+    }
+    this.driver = new THREE.Group();
+    if (!this.trafficOnly && type !== 'bike') {
+      const seat = occupants(variant, type, vd, 7, true)[0];
+      if (seat) {
+        this.driver.position.set(seat.x, seat.y, seat.z);
+        this.driver.scale.setScalar(seat.scale);
+        for (const mesh of seatedPerson(7, 'drive')) this.driver.add(mesh.clone());
+      }
+    }
+    this.driver.visible = false;
+    this.body.add(this.driver);
+    let hasLamp = false; src.traverse((o) => { if (o.isMesh && vehiclePartName(o, src) === 'head') hasLamp = true; });
+    this.synth = !hasLamp;
+    if (!hasLamp) { this.headMat.dispose(); this.tailMat.dispose(); this.headMat = lampGlowMat(); this.tailMat = lampGlowMat(); this.body.add(new THREE.Mesh(vd.head, this.headMat), new THREE.Mesh(vd.tail, this.tailMat)); }
+    // headlights
+    this.spot = new THREE.SpotLight(0xfff2dc, 0, 80, 0.48, 0.55, 1.1);
+    this.spot.position.set(0, 0.9, vd.L / 2); this.spot.target.position.set(0, -0.4, vd.L / 2 + 22);
+    if (!this.trafficOnly) this.body.add(this.spot, this.spot.target);
+    const bg = new THREE.PlaneGeometry(1, 1); bg.rotateX(-Math.PI / 2); bg.translate(0, 0, 0.5);
+    this.beamMat = new THREE.MeshBasicMaterial({ map: beamMap ||= beamTexture(), color: 0xfff0d0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0 });
+    this.beam = new THREE.Mesh(bg, this.beamMat); this.beam.scale.set(type === 'bike' ? 5 : 8, 1, type === 'bike' ? 12 : 20); this.beam.position.set(0, 0.07, vd.L / 2); this.beam.renderOrder = 4;
+    if (!this.trafficOnly) this.group.add(this.beam);
+    scene.add(this.group);
+    this.spot.visible = false;
+    this.x = 0; this.z = 0; this.y = 0; this.yaw = 0; this.vx = 0; this.vz = 0; this.spin = 0;
+    this.steer = 0; this.speed = 0; this.vf = 0; this.slip = 0; this.pitch = 0; this.roll = 0;
+    this.driven = false; this.braking = false; this.impact = 0; this.lean = 0;
+    this.steerAngle = 0; this.pedal = 0; this.reverseTime = 0; this.travel = 0; this.yawTravel = 0;
+  }
+  get r() { return this.dims.W / 2 + 0.3; }
+  setDriven(d) { this.driven = d; this.driver.visible = d; this.spot.visible = d; for (const m of this.riderMeshes || []) m.visible = d; }
+  dispose() {
+    this.group.removeFromParent();
+    this.headMat.dispose(); this.tailMat.dispose(); this.beamMat.dispose();
+    this.contact?.geometry.dispose(); this.beam.geometry.dispose(); this.spot.dispose();
+    for (const mat of this.paint.values()) mat.dispose();
+  }
+
+  update(dt, inp, world, traffic, others, night) {
+    if (!(dt > 0)) { this.render(0,night); return; }
+    const P = this.P, isBike = this.type === 'bike';
+    const throttle = this.driven ? inp.up : 0, brake = this.driven ? inp.down : 0, hand = this.driven && inp.hand;
+    const steer = this.driven ? inp.steer : 0;
+    const oldX = this.x, oldZ = this.z, oldYaw = this.yaw;
+    const forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw);
+    const lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw);
+    const offRoad = Math.abs(this.x) > 12.8 && Math.abs(this.z) < C.ZEND - 30;
+    const vmax = P.maxV * (offRoad ? 0.55 : 1);
+    const pedal = throttle && !brake ? 1 : 0;
+    this.pedal = THREE.MathUtils.lerp(this.pedal, pedal, 1 - Math.exp(-dt * (pedal ? 5.4 : 9.0)));
+    this.steer = THREE.MathUtils.lerp(this.steer, steer, 1 - Math.exp(-dt * (steer ? 5.6 : 8.4)));
+    this.reverseTime = brake && forward < 0.25 ? this.reverseTime + dt : 0;
+    const reversing = brake && this.reverseTime > 0.23 && forward < 0.25;
+    let accel = 0;
+    if (hand || (brake && !reversing) || (throttle && forward < -0.18)) {
+      const strength = hand ? Math.min(P.brake, 7.5) : Math.min(P.brake, offRoad ? 5.6 : 9.6);
+      accel = -Math.sign(forward) * Math.min(Math.abs(forward) / dt, strength);
+    } else if (reversing) accel = forward > -6.2 ? -P.accel * 0.32 : 0;
+    else {
+      const drag = (this.driven ? 0.68 : 2.8) + forward * forward * 0.0022;
+      const engine = P.accel * 0.69 * THREE.MathUtils.clamp(1 - Math.max(0, forward) / vmax, 0, 1.0);
+      accel = this.pedal * engine - Math.sign(forward) * Math.min(Math.abs(forward) / dt, drag);
+    }
+    const speed = forward + accel * dt;
+    const maxTurn = P.steer / (1 + (Math.abs(speed) / 12) ** 1.55);
+    this.steerAngle = this.steer * maxTurn;
+    const grip = offRoad ? 0.65 : 1;
+    const yawRate = THREE.MathUtils.clamp(speed * Math.tan(this.steerAngle) / this.wheelbase,
+      -7.8 * grip / Math.max(2, Math.abs(speed)), 7.8 * grip / Math.max(2, Math.abs(speed)));
+    const midYaw = this.yaw + (yawRate + this.spin) * dt * 0.5;
+    this.yaw += (yawRate + this.spin) * dt;
+    this.spin *= Math.exp(-dt * 5.5);
+    const slip = lateral * Math.exp(-dt * P.grip * (hand ? 0.38 : grip));
+    this.slip = Math.abs(slip);
+    const sin = Math.sin(midYaw), cos = Math.cos(midYaw);
+    this.vx = sin * speed + cos * slip; this.vz = cos * speed - sin * slip;
+    if (Math.abs(this.vx) + Math.abs(this.vz) < 0.02) this.vx = this.vz = 0;
+    this.braking = (brake && !reversing && forward > 0.15) || hand;
+    this.impact = 0;
+    const steps = Math.max(1, Math.ceil(Math.hypot(this.vx, this.vz) * dt / 0.32));
+    for (let i = 0; i < steps; i++) {
+      this.x += this.vx * dt / steps; this.z += this.vz * dt / steps;
+      this.collide(world, traffic, others);
+    }
+    this.vf = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw);
+    this.speed = Math.hypot(this.vx, this.vz);
+    const displacement = (this.x - oldX) * sin + (this.z - oldZ) * cos;
+    this.travel = THREE.MathUtils.clamp(displacement, -Math.abs(speed * dt) * 1.1, Math.abs(speed * dt) * 1.1);
+    this.yawTravel = this.yaw - oldYaw;
+    const frontY = world.heightAt(this.x + sin * this.frontAxle, this.z + cos * this.frontAxle, this.y);
+    const rearY = world.heightAt(this.x + sin * this.backAxle, this.z + cos * this.backAxle, this.y);
+    const height = THREE.MathUtils.lerp(rearY, frontY, -this.backAxle / this.wheelbase);
+    this.y = THREE.MathUtils.lerp(this.y, height, 1 - Math.exp(-dt * 16));
+    this.slope = THREE.MathUtils.lerp(this.slope || 0, -Math.atan2(frontY - rearY, this.wheelbase), 1 - Math.exp(-dt * 14));
+    this.pitch = THREE.MathUtils.lerp(this.pitch, -accel * 0.0038, 1 - Math.exp(-dt * 8));
+    this.roll = THREE.MathUtils.lerp(this.roll, -yawRate * speed * 0.005, 1 - Math.exp(-dt * 7));
+    if (isBike) this.lean = THREE.MathUtils.lerp(this.lean, -Math.atan(yawRate * Math.abs(speed) / 9.81), 1 - Math.exp(-dt * 7));
+    this.render(dt, night);
+  }
+
+  showTraffic(v, night) {
+    this.x = v.x; this.y = v.y; this.z = v.z; this.yaw = v.yaw;
+    this.slope = v.pitch || 0; this.steerAngle = v.steer || 0; this.pitch = -(v.accel || 0) * 0.0024;
+    this.roll = v.roll || 0; this.braking = v.braking; this.driven = !v.parked;
+    for (const mat of this.paint.values()) mat.color.copy(v.pcol);
+    for (const wheel of this.wheels) wheel.mesh.rotation.x = (v.distance || 0) / wheel.r % (Math.PI * 2);
+    this.render(0, night);
+  }
+
+  collide(world, traffic, others) {
+    const L = this.dims.L, rad = this.dims.W / 2 + 0.05, n = this.type === 'bike' ? 2 : 3;
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw), tmp = {};
+    const apply = (push, off = 0, other) => {
+      this.x += push.x; this.z += push.z;
+      const d = Math.hypot(push.x, push.z);
+      if (d < 1e-6) return;
+      const nx = push.x / d, nz = push.z / d, vn = this.vx * nx + this.vz * nz;
+      if (vn >= 0) return;
+      const bounce = other ? 1.17 : 1.1;
+      this.vx = (this.vx - nx * vn * bounce) * 0.96;
+      this.vz = (this.vz - nz * vn * bounce) * 0.96;
+      this.impact = Math.max(this.impact, -vn);
+      this.spin += off * (nx * fz - nz * fx) * -vn * 0.06;
+      if (other) other.speed *= 0.6;
+    };
+    for (let k = 0; k < n; k++) {
+      const off = (k / (n - 1) * 2 - 1) * (L / 2 - rad);
+      let cx = this.x + fx * off, cz = this.z + fz * off;
+      for (const o of world.near(cz)) {
+        const p = circleOBB(cx, cz, rad, o, tmp);
+        if (p) { apply(p, off); cx += p.x; cz += p.z; }
+      }
+      const b = bounds(cx, cz, rad, world, false);
+      if (b) apply(b, off);
+    }
+    const a = vehicleBox(this), b = {};
+    const separate = (v) => {
+      if (v === this || !sameLevel(this.y, this.dims.H, v)) return;
+      if (!boxesOverlap(a, vehicleBox(v, b), tmp)) return;
+      apply(tmp, (v.x - this.x) * fx + (v.z - this.z) * fz, v);
+      a.x = this.x; a.z = this.z;
+    };
+    for (const v of traffic.near(this.x, this.z, 13)) separate(v);
+    for (const v of others) separate(v);
+  }
+
+  render(dt, night) {
+    const g = this.group;
+    g.position.set(this.x, this.y, this.z); g.rotation.set(0, this.yaw, 0);
+    const cl = (v, m) => Math.max(-m, Math.min(m, v));
+    this.chassis.position.y = this.lift;
+    this.chassis.rotation.x = this.slope || 0;
+    if (this.contact) this.contact.rotation.x = this.chassis.rotation.x;
+    this.body.rotation.set(cl(this.pitch, 0.035), 0, this.type === 'bike' ? this.lean : cl(this.roll, 0.055));
+    for (const w of this.wheels) {
+      const tangent = Math.tan(this.steerAngle);
+      w.pivot.rotation.y = w.front ? Math.atan2(tangent, 1 - w.pivot.position.x * tangent / this.wheelbase) : 0;
+      if (dt > 0 && !this.trafficOnly) {
+        const travel = (this.travel - this.yawTravel * w.pivot.position.x) / Math.cos(w.pivot.rotation.y);
+        w.mesh.rotation.x = (w.mesh.rotation.x + travel / w.r) % (Math.PI * 2);
+      }
+      if (this.type === 'bike') w.pivot.rotation.z = this.lean;
+    }
+    const on = this.driven ? 1 : 0;
+    const head = this.synth ? night * 1.6 * on : 0.28 + on * (0.4 + night * 1.2);
+    if (this.synth) this.headMat.color.setRGB(head, head * .95, head * .82);
+    else this.headMat.emissiveIntensity = night * on * 1.7;
+    const tl = this.synth ? night * 1.0 * on + (this.braking ? 1.2 : 0) : (0.16 + (0.18 + night * 0.8) * on) + (this.braking ? 1.6 : 0);
+    if (this.synth) this.tailMat.color.setRGB(tl, tl * .08, tl * .04);
+    else this.tailMat.emissiveIntensity = night * on * .55 + (this.braking ? 1.65 : .018);
+    this.spot.intensity = night * on * 70;
+    this.beamMat.opacity = night * on * 0.22;
+  }
+}
+
+// ---------- on foot ----------
+export class Walker {
+  constructor(scene) {
+    const tpl = A.people.find((p) => p.name === 'teen') || A.people[0];
+    this.av = new Avatar(tpl); this.av.shadow(true);
+    this.group = this.av.root;
+    scene.add(this.group);
+    this.x = 0; this.z = 0; this.y = 0; this.vy = 0; this.yaw = 0; this.phase = 0; this.speed = 0; this.ground = true;
+    this.group.visible = false;
+  }
+  get r() { return 0.46; }
+  update(dt, inp, camYaw, world, traffic, vehicles, pedestrians = []) {
+    let mx = inp.mx, mz = inp.mz;
+    const len = Math.hypot(mx, mz);
+    const run = inp.guarding ? 1.05 : inp.run ? 4.5 : 1.62;
+    let target = 0;
+    if (len > 0.01) {
+      mx /= len; mz /= len;
+      // camera-relative: forward = camera look dir
+      const fx = Math.sin(camYaw), fz = Math.cos(camYaw), rx = -Math.cos(camYaw), rz = Math.sin(camYaw);
+      const dx = fx * mz + rx * mx, dz = fz * mz + rz * mx;
+      const want = Math.atan2(dx, dz);
+      let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+      this.yaw += d * Math.min(1, dt * 12);
+      target = run;
+    }
+    if (this.av.pt > 0) target = Math.min(target, 0.28);
+    this.speed += (target - this.speed) * (1 - Math.exp(-dt * (target > this.speed ? 7 : 12)));
+    if (this.speed < 0.039) this.speed = 0;
+    const beforeX = this.x, beforeZ = this.z;
+    this.x += Math.sin(this.yaw) * this.speed * dt; this.z += Math.cos(this.yaw) * this.speed * dt;
+    const tmp = {};
+    for (const o of world.near(this.z)) {
+      const p = circleOBB(this.x, this.z, this.r, o, tmp);
+      if (p) { this.x += p.x; this.z += p.z; }
+    }
+    const b = bounds(this.x, this.z, this.r, world, true, this._px);
+    if (b) { this.x += b.x; this.z += b.z; }
+    for (const q of pedestrians) {
+      const dx = this.x - q.x, dz = this.z - q.z, dist = Math.hypot(dx, dz);
+      const clearance = q.mode === 'sit' ? 0.56 : 0.69;
+      if (dist >= clearance || dist < 0.001) continue;
+      this.x += dx * (clearance / dist - 1); this.z += dz * (clearance / dist - 1);
+      this.speed *= 0.7;
+    }
+    const touching = [...traffic.near(this.x, this.z, 10), ...vehicles];
+    if (separatePedestrian(this, touching, this.r)) {
+      this.speed *= 0.28;
+      const retreat = bounds(this.x, this.z, this.r, world, true, beforeX);
+      if (retreat || world.near(this.z).some((wall) => circleOBB(this.x, this.z, this.r, wall, tmp))) {
+        const prior = { x: beforeX, y: this.y, z: beforeZ, yaw: this.yaw };
+        if (!separatePedestrian(prior, touching, this.r)) { this.x = beforeX; this.z = beforeZ; }
+      }
+    }
+    this._px = this.x;
+    // vertical
+    const h = world.heightAt(this.x, this.z, this.y);
+    if (inp.jump && this.ground) { this.vy = 4.6; this.ground = false; }
+    this.vy -= 14 * dt; this.y += this.vy * dt;
+    // on the ground: ease over steps instead of snapping (a step is ~0.34 m)
+    if (this.ground && this.vy <= 0 && Math.abs(this.y - h) < 0.6) { this.y += (h - this.y) * Math.min(1, dt * 14); this.vy = 0; if (this.y < h - 0.12) this.y = h - 0.12; }
+    else if (this.y <= h) { this.y = h; this.vy = 0; this.ground = true; }
+    const distance = Math.min(this.speed * dt, Math.max(0,
+      Math.sin(this.yaw) * (this.x - beforeX) + Math.cos(this.yaw) * (this.z - beforeZ)));
+    const actualSpeed = distance / Math.max(dt, 0.001);
+    if (distance > 0) advanceGait(this, this.av.tpl, distance, actualSpeed, 'walk');
+    this.group.position.set(this.x, this.y, this.z); this.group.rotation.y = this.yaw;
+    this.flinch = Math.max(0, (this.flinch || 0) - dt * 4.5);
+    this.av.move(this.ground ? actualSpeed : Math.max(actualSpeed, this.speed * 0.57), dt, 'idle', 'walk', 0, {
+      phase: this.phase, groundAt: this.ground ? world.heightAt : null, fighting: inp.guarding, flinch: this.flinch,
+    });
+  }
+}

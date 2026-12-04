@@ -1,0 +1,579 @@
+import * as THREE from 'three';
+import * as C from './config.js';
+import { rng } from './geo.js';
+import { A } from './assets.js';
+import { AvatarPool, PUNCH_CONTACT, PUNCH_LENGTH, advanceGait } from './people.js';
+import { circleOBB, sameLevel, vehicleBox, separatePedestrian } from './collision.js';
+
+// Everyone on Ganga Path is a small agent: stand a while (looking around), walk somewhere that fits
+// where they are (promenade, railing, ghat steps, the sand, the water's edge, the city footpath),
+// flee from speeding cars and fights, get knocked down, get up, fight back.
+const R = rng(4242);
+const rr = (a, b) => a + R() * (b - a);
+const ang = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const RIVER = Math.PI / 2;   // yaw that faces the Ganga (+x); avatars face +z at yaw 0
+// solo standing poses per zone (mocap + Quaternius UAL)
+const SOLO = { rail: ['rail', 'rail', 'railC', 'fold', 'idle'], prom: ['idle', 'fold', 'idle', 'no', 'idle'], sand: ['idle', 'fold', 'crouch', 'crouch', 'idle'], water: ['idle', 'crouch', 'fold'], watch: ['fold', 'idle', 'fold'], stall: ['eat', 'eat', 'talk', 'idle'], keeper: ['talkI', 'idle', 'fold'], city: ['idle', 'fold', 'idle'] };
+const SAND_X0 = C.SLOPE_R + 2, SAND_X1 = C.WATER_X - 1.2;
+const GHAT_FOOT = 22 + C.GHAT_N * C.GHAT_RUN;   // last step
+const SEAT = 0.46;                                // hip-to-seat height of the sitting clip
+const MEN = [0, 1, 3, 5, 6], WOMEN = [2, 4], TEEN = 7;   // AVATARS order in assets.js
+const inGhatZ = (z, m = 0) => C.GHATS.some((g) => Math.abs(z - g.z) < g.len / 2 + m);
+
+export class Crowd {
+  constructor(scene, stallSpots, world, quality = {}) {
+    this.quality = quality;
+    this.world = world;
+    const people = [];
+    const add = (zone, x, z, o = {}) => { const p = { zone, x, z, yaw: o.yaw ?? (R() < 0.5 ? 0 : Math.PI), mode: 'stand', spd: 0, v: o.v ?? rr(1.15, 1.6), timer: rr(0, 6), path: [], hp: 3, ...o }; people.push(p); return p; };
+    const LIM = C.ROAD_END - 20;
+
+    // stall crowds on the promenade
+    for (const z of stallSpots) for (let k = 0, n = 2 + ((R() * 4) | 0); k < n; k++) add('stall', 16.4 + R() * 1.9, z + rr(-1.5, 1.5), { yaw: RIVER + rr(-0.8, 0.8), timer: rr(2, 20) });
+    // strollers (mostly in the evening market stretch)
+    for (let i = 0; i < 240; i++) add('prom', rr(14.9, 16.4), R() < 0.7 ? rr(C.MARKET[0], C.MARKET[1]) : rr(-LIM, LIM), { mode: R() < 0.7 ? 'walk' : 'stand' });
+    // couples / families at the railing, looking at the river
+    for (let i = 0; i < 150; i++) {
+      const z = rr(-LIM, LIM);
+      if (C.GHATS.some((g) => Math.abs(z - g.z) < g.len / 2)) continue;
+      for (let k = 0, n = 1 + ((R() * 3) | 0); k < n; k++) { const lean = R() < 0.4; add('rail', lean ? 21.62 : 21.25 + R() * 0.25, z + k * 0.62, { yaw: lean ? RIVER : RIVER + rr(-0.35, 0.35), act: lean ? 'rail' : 'idle', timer: rr(6, 40) }); }
+    }
+    // ghats: people sitting / standing on the steps, some walking down to the sand
+    for (const g of C.GHATS) {
+      for (let i = 0; i < (g.access ? 14 : 52); i++) {
+        const st = (R() * (C.GHAT_N - 3)) | 0, z = g.z + rr(-g.len / 2 + 2, g.len / 2 - 2);
+        if (R() < 0.6) add('ghat', 22 + (st + 1) * C.GHAT_RUN + 0.1, z, { yaw: RIVER + rr(-0.35, 0.35), mode: 'sit', act: R() < 0.65 ? 'sitC' : 'sitI', y: 0.18 - st * C.GHAT_STEP - SEAT, timer: rr(25, 120), g });
+        else add('ghat', 22 + (st + 0.5) * C.GHAT_RUN, z, { yaw: RIVER + rr(-0.5, 0.5), timer: rr(4, 40), g });
+      }
+      if (g.access) continue;
+      // on the sand below: walkers, groups, kids running, people at the water
+      for (let i = 0; i < 70; i++) add('sand', rr(SAND_X0 + 2, SAND_X1 - 6), g.z + rr(-75, 75), { g, mode: R() < 0.6 ? 'walk' : 'stand', yaw: rr(-3, 3) });
+      for (let i = 0; i < 26; i++) add('water', SAND_X1 - rr(0, 1.5), g.z + rr(-60, 60), { g, yaw: RIVER + rr(-0.4, 0.4), timer: rr(5, 30) });
+      for (let i = 0; i < 4; i++) add('kid', rr(SAND_X0 + 15, SAND_X1 - 10), g.z + rr(-50, 50), { g, v: rr(3.0, 3.8), mode: 'walk', s: 0.72 });
+    }
+    // stall keepers on the sand, a few customers
+    for (const st of C.SAND_STALLS) {
+      add('keeper', st.x + 1.26, st.z - .77, { yaw: -Math.PI / 2, act: 'serve', timer: rr(3, 12), home: { x: st.x + 1.26, z: st.z - .77 } });
+      for (let k = 0, n = (R() * 3) | 0; k < n; k++) add('stall', st.x - rr(1.3, 2.4), st.z + rr(-1, 1), { yaw: Math.PI / 2 + rr(-0.4, 0.4), timer: rr(5, 25), sand: 1 });
+    }
+    // drift spectators in a loose ring, some cheering on the move
+    for (const d of C.DRIFT) for (let i = 0; i < 22; i++) {
+      const a = rr(0, Math.PI * 2), r = d.r + rr(5, 9);
+      add('watch', d.x + Math.cos(a) * r, d.z + Math.sin(a) * r, { d, yaw: Math.atan2(-Math.cos(a), -Math.sin(a)), timer: rr(3, 20) });
+    }
+    // joggers on the promenade, running the whole drive
+    for (let i = 0; i < 16; i++) add('jog', rr(14.9, 16.2), rr(-LIM, LIM), { v: rr(3.1, 3.7), mode: 'walk' });
+    // city-side footpath
+    for (let i = 0; i < 90; i++) add('city', rr(-15.4, -13.2), rr(-LIM, LIM), { mode: 'walk', v: rr(1.2, 1.6) });
+
+    // ---- social life: friends in circles, couples, families, phone calls, sitters ----
+    const man = () => MEN[(R() * MEN.length) | 0], woman = () => WOMEN[(R() * WOMEN.length) | 0];
+    const nearStall = (z) => stallSpots.some((q) => Math.abs(q - z) < 3.6);
+    this.groups = [];
+    const group = (x, z, n, o = {}) => {
+      const G = { x, z, mem: [], spk: 0, t: rr(1, 5), sit: !!o.sit }; const a0 = rr(0, 6.28);
+      for (let k = 0; k < n; k++) {
+        const a = a0 + k / n * 6.28 + rr(-0.25, 0.25), r = (o.sit ? 0.8 : 0.58) + rr(0, 0.15) + n * 0.04;
+        const q = add('group', x + Math.cos(a) * r, z + Math.sin(a) * r, { G, mode: o.sit ? 'sit' : 'stand', timer: 1e9, act: o.sit ? 'sitG' : 'idle', tpl: R() < (o.mixed ?? 0.3) ? woman() : man(), ...o.p });
+        q.look = q.yaw = Math.atan2(x - q.x, z - q.z); q.home = { x: q.x, z: q.z }; G.mem.push(q);
+      }
+      this.groups.push(G); return G;
+    };
+    const couple = (zone, x, z, o = {}) => {
+      const a = add(zone, x, z, { tpl: man(), v: rr(1.0, 1.25), ...o });
+      const b = add('follow', x + 0.5, z, { tpl: woman(), lead: a, side: 1, yaw: a.yaw, mode: a.mode === 'sit' ? 'sit' : 'follow', act: a.act, timer: 1e9, g: a.g });
+      a.mate = b; return a;
+    };
+    const family = (zone, x, z, o = {}) => {
+      const a = couple(zone, x, z, { v: rr(0.9, 1.1), ...o });
+      add('follow', x - 0.5, z, { tpl: TEEN, s: rr(0.62, 0.74), lead: a, side: -1, mode: 'follow', g: a.g });
+      if (R() < 0.45) add('follow', x - 1, z, { tpl: TEEN, s: rr(0.55, 0.62), lead: a, side: -2, mode: 'follow', g: a.g });
+    };
+    const MK = () => rr(C.MARKET[0], C.MARKET[1]);
+    // Families around the vendor stretch, with clear space between the stalls and the shoulder.
+    for (const z of [-908, -877, -844, -816]) {
+      family('prom', 15.9, z, { mode: 'walk', yaw: z % 2 ? Math.PI : 0 });
+    }
+    for (const z of [-1338,-1224,-1085,-1044,-964,-873,-801,-732]) {
+      if (inGhatZ(z, 2) || nearStall(z)) continue;
+      add('rail',20.65,z,{ yaw:RIVER-1.12,look:RIVER-1.12,tpl:TEEN,act:'selfie',timer:rr(14,36) });
+      add('rail',20.23,z+.64,{ yaw:RIVER-.95,look:RIVER-.95,tpl:TEEN,act:'idle',timer:rr(15,43) });
+      add('rail',20.27,z-.65,{ yaw:RIVER-1.2,look:RIVER-1.2,tpl:4,act:'idle',timer:rr(12,40) });
+    }
+    for (const p of world.vendorSteam || []) {
+      if (p.x > C.PROM_OUT) continue;
+      add('keeper',Math.min(21.42,p.x+1.50),p.z+.27,{ yaw:-Math.PI/2,tpl:man(),act:'serve',timer:rr(23,60),home:{x:Math.min(21.42,p.x+1.50),z:p.z+.27} });
+    }
+    for (let i = 0; i < 80; i++) { const z = R() < 0.65 ? MK() : rr(-LIM, LIM); if (nearStall(z) || inGhatZ(z, 2)) continue; group(rr(17.4, 20.6), z, 2 + ((R() * 3) | 0)); }
+    for (let i = 0; i < 80; i++) couple('prom', rr(14.9, 16.4), R() < 0.6 ? MK() : rr(-LIM, LIM), { mode: 'walk' });
+    for (let i = 0; i < 34; i++) { const z = rr(-LIM, LIM); if (inGhatZ(z, 1)) continue; couple('rail', 21.3, z, { yaw: RIVER, timer: rr(10, 50) }); }
+    for (let i = 0; i < 30; i++) family('prom', rr(14.9, 16.4), R() < 0.7 ? MK() : rr(-LIM, LIM), { mode: 'walk' });
+    for (let i = 0; i < 45; i++) add('prom', rr(14.9, 20.5), R() < 0.6 ? MK() : rr(-LIM, LIM), { mode: 'stand', phone: 1, act: ['phone', 'pace', 'phoneI'][(R() * 3) | 0], yaw: R() < 0.5 ? 0 : Math.PI, timer: rr(15, 60) });
+    for (const g of C.GHATS.filter((g) => !g.access)) {
+      const SZ = () => g.z + rr(-75, 75), SX = (a = 4, b = 8) => rr(SAND_X0 + a, SAND_X1 - b);
+      for (let i = 0; i < 14; i++) couple('sand', SX(), SZ(), { g, mode: 'walk' });
+      for (let i = 0; i < 7; i++) family('sand', SX(), SZ(), { g, mode: 'walk' });
+      for (let i = 0; i < 9; i++) couple('sandsit', SX(6, 4), SZ(), { g, mode: 'sit', act: 'sitG', yaw: RIVER + rr(-0.3, 0.3), timer: 1e9 });
+      for (let i = 0; i < 8; i++) group(SX(), SZ(), 3 + ((R() * 3) | 0), { sit: true, p: { g } });
+      for (let i = 0; i < 7; i++) group(SX(), SZ(), 2 + ((R() * 3) | 0), { p: { g } });
+      for (let i = 0; i < 8; i++) add('sand', SX(), SZ(), { g, mode: 'stand', phone: 1, act: ['phone', 'pace', 'phoneI', 'crouch'][(R() * 4) | 0], timer: rr(15, 50) });
+    }
+    // people on the plastic chairs in front of the sand stalls
+    for (const seat of world.marketSeats) {
+      if (R() < .75) add('chair', seat.x, seat.z, { mode:'sit', act:R() < .6 ? 'sitC' : 'sitT',
+        yaw:Math.PI*.45, y:seat.y-SEAT, seat, timer:1e9 });
+    }
+
+    for (const p of people) { this.clamp?.(p); p.tpl = p.tpl ?? ((R() * A.people.length) | 0); p.ph = R(); p.s = p.s || rr(0.94, 1.04); p.y = p.y ?? world.heightAt(p.x, p.z); p.look = p.look ?? p.yaw; p.act = p.act || 'idle'; p.gait = WOMEN.includes(p.tpl) || R() < 0.45 ? 'walk' : R() < 0.7 ? 'walk2' : 'walkF'; p.head = 0; }
+    // Place anchored people first. A seat belongs to its occupant, even during the first frame.
+    const occupied = new Map();
+    const priority = p => p.seat ? 0 : p.zone === 'keeper' ? 1 : p.mode === 'sit' ? 2 : 3;
+    for (const p of [...people].sort((a,b) => priority(a) - priority(b))) {
+      const x = p.x, z = p.z, y = p.y;
+      const key = z => Math.floor(z / 2);
+      for (let k=0; k<96; k++) {
+        const dz = (.78 * Math.ceil(k/2)) * (k%2 ? 1 : -1);
+        p.z = z + dz;
+        if (p.zone === 'ghat' && Math.abs(p.z-p.g.z) > p.g.len/2-.6) continue;
+        if (world.near(p.z).some(w => w !== p.seat?.wall && circleOBB(x,p.z,.43,w))) continue;
+        let taken = false;
+        for (let j=key(p.z)-1; j<=key(p.z)+1; j++) {
+          if (occupied.get(j)?.some(q => Math.abs(q.y-y)<.85 && Math.hypot(x-q.x,p.z-q.z)<.72)) taken = true;
+        }
+        if (!taken) break;
+      }
+      if (p.home) p.home.z += p.z-z;
+      if (p.z !== z && p.zone !== 'ghat') p.y = world.heightAt(x,p.z);
+      if (!occupied.has(key(p.z))) occupied.set(key(p.z), []);
+      occupied.get(key(p.z)).push(p);
+    }
+    this.people = people;
+
+    // far people: camera-facing cards cut from the real avatars (near ones are swapped for animated avatars)
+    const geo = new THREE.PlaneGeometry(1, 2); geo.translate(0, 1, 0);
+    this.tpl = new THREE.InstancedBufferAttribute(new Float32Array(people.length), 1).setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('iTpl', this.tpl);
+    this.pose = new THREE.InstancedBufferAttribute(new Float32Array(people.length), 1); this.pose.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('iPose', this.pose);
+    const mat = new THREE.MeshStandardMaterial({ map: A.peopleAtlas.tex, alphaTest: .34, alphaToCoverage: true, side: THREE.FrontSide, roughness: 0.9 });
+    const NA = A.peopleAtlas.n;
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>
+          attribute float iTpl; attribute float iPose;`)
+        .replace('#include <uv_vertex>', `#include <uv_vertex>
+          float bands = ${A.peopleAtlas.rows.toFixed(1)};
+          vMapUv.x = (mix(.008, .992, vMapUv.x) + iTpl + floor(iPose / bands) * ${NA.toFixed(1)}) / ${(NA * 2).toFixed(1)};
+          vMapUv.y = (mix(.004, .996, vMapUv.y) + mod(iPose, bands)) / bands;`)
+        .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 0.4, 1.0);')
+        .replace('#include <begin_vertex>', `
+          vec3 ip = instanceMatrix[3].xyz; vec2 d = normalize(cameraPosition.xz - ip.xz);
+          float ang = atan(d.x, d.y), sc = length(instanceMatrix[1].xyz);
+          vec3 transformed = vec3(position.x * cos(ang), position.y, -position.x * sin(ang)) * sc;`)
+        .replace('#include <project_vertex>', `
+          vec4 mvPosition = viewMatrix * modelMatrix * vec4(ip + transformed, 1.0);
+          gl_Position = projectionMatrix * mvPosition;`);
+    };
+    mat.customProgramCacheKey = () => 'crowdCard';
+    this.mesh = new THREE.InstancedMesh(geo, mat, people.length);
+    this.mesh.frustumCulled = false;
+    this.mesh.count = 0; this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(this.mesh);
+    this.pool = new AvatarPool(scene, quality.ultra ? 84 : quality.high ? 58 : quality.low ? 22 : 44);
+    this._o = new THREE.Object3D();
+    this.events = [];
+  }
+
+  // ---------- behaviour ----------
+  // where may this person stand? clamp into their zone so nobody wanders onto the carriageway
+  clamp(p) {
+    if (p.mode === 'sit') return;
+    const inGhat = C.GHATS.find((g) => Math.abs(p.z - g.z) < g.len / 2 - 0.8);
+    if (p.x > 12.9 && p.x < 22) { p.x = Math.max(13.2, Math.min(inGhat ? 22 : 21.5, p.x)); return; }
+    if (p.x >= 22 && p.x < C.SLOPE_R) { if (!inGhat && p.x < GHAT_FOOT) p.x = p.x < 30 ? 21.5 : C.SLOPE_R; return; }
+    if (p.x >= C.SLOPE_R) {
+      p.x = Math.min(C.shoreAt(p.z) - 1.2, p.x);
+      // keep clear of the drift circles (except the crowd watching from the edge)
+      for (const d of C.DRIFT) { const dx = p.x - d.x, dz = p.z - d.z, r = d.r + 4.5, l = Math.hypot(dx, dz); if (l < r && l > 0.01) { p.x = d.x + dx / l * r; p.z = d.z + dz / l * r; if (p.mode === 'walk') p.path.length = 0; } }
+      return;
+    }
+    if (p.x < -12.9) p.x = Math.max(-16.0, Math.min(-13.2, p.x));
+  }
+  // choose the next thing to do when a stand / walk finishes
+  decide(p) {
+    const LIM = C.ROAD_END - 20, g = p.g, near = C.GHATS.find((q) => Math.abs(p.z - q.z) < 70);
+    const go = (pts, spd) => { p.path = pts; p.mode = 'walk'; if (spd) p.v = spd; };
+    const stand = (a, b, yaw) => {
+      p.mode = 'stand'; p.timer = rr(a, b); if (yaw !== undefined) p.look = yaw;
+      if (p.mate && R() < 0.55) { p.chat = true; p.ct = 0; }   // the couple stops to talk, face to face
+      if (!p.mate && !p.phone && SOLO[p.zone]) { const l = SOLO[p.zone]; p.act = l[(R() * l.length) | 0]; if (p.act === 'rail' || p.act === 'railC') { p.look = RIVER; p.x = 21.62; } }
+    };
+    p.chat = false; if (p.mate && p.mate.mode !== 'sit') p.mate.act = 'idle';
+    const sitBack = () => { p.mode = 'sit'; p.timer = 1e9; };
+    if (p.phone && R() < 0.75) return stand(15, 50, p.look);
+    if (p.mode !== 'walk' && !p.path.length && p.act !== 'idle' && !p.phone) p.act = 'idle';
+    switch (p.zone) {
+      case 'follow': p.mode = 'follow'; return;
+      case 'group': {
+        const h = p.home; if (Math.hypot(h.x - p.x, h.z - p.z) > 0.6) { go([{ x: h.x, z: h.z }]); return; }
+        if (p.G.sit) { p.act = 'sitG'; return sitBack(); }
+        return stand(1e9, 1e9, Math.atan2(p.G.x - p.x, p.G.z - p.z));
+      }
+      case 'sandsit': p.act = 'sitG'; return sitBack();
+      case 'chair':
+        // After an interruption the former patron joins the foot traffic.
+        p.zone = 'sand'; p.g = near || C.GHATS.reduce((a,b) => Math.abs(a.z-p.z) < Math.abs(b.z-p.z) ? a : b);
+        p.seat = null; return go([{ x:p.x + 3, z:p.z + rr(2,5) }]);
+      case 'prom':
+        if (near && R() < 0.22) { const z = near.z + rr(-near.len / 2 + 3, near.len / 2 - 3); p.g = near; p.zone = 'sand'; go([{ x: 21.6, z }, { x: GHAT_FOOT + 1, z }, { x: rr(SAND_X0 + 4, SAND_X0 + 30), z: z + rr(-20, 20) }]); return; }
+        if (R() < 0.35) return stand(2, 9, R() < 0.5 ? RIVER : p.yaw);
+        { const dir = R() < 0.8 ? Math.sign(Math.cos(p.yaw)) || 1 : -(Math.sign(Math.cos(p.yaw)) || 1); go([{ x: rr(14.9, 16.4), z: Math.max(-LIM, Math.min(LIM, p.z + dir * rr(15, 70))) }]); }
+        return;
+      case 'rail':
+        if (R() < 0.75) return stand(8, 40, RIVER + rr(-0.4, 0.4));
+        go([{ x: 21.3, z: p.z + rr(-8, 8) }]); return;
+      case 'stall':
+        if (R() < 0.8) return stand(4, 18, p.sand ? Math.PI / 2 + rr(-0.5, 0.5) : RIVER + rr(-0.8, 0.8));
+        go([{ x: p.x + rr(-0.8, 0.8), z: p.z + rr(-1.5, 1.5) }]); return;
+      case 'keeper':
+        p.mode = 'stand';
+        p.act = p.lastServed ? (R() < .55 ? 'talkI' : 'idle') : 'serve';
+        p.lastServed = p.act === 'serve';
+        p.timer = rr(2.5,7); p.look = -Math.PI/2 + rr(-.22,.22);
+        return;
+      case 'ghat':
+        if (R() < 0.2) { p.zone = 'sand'; go([{ x: GHAT_FOOT + 1, z: p.z }, { x: rr(SAND_X0 + 4, SAND_X1 - 10), z: p.z + rr(-30, 30) }]); return; }
+        return stand(6, 30, RIVER + rr(-0.5, 0.5));
+      case 'sand': {
+        const r = R();
+        if (r < 0.1) { const z = g.z + rr(-g.len / 2 + 3, g.len / 2 - 3); p.zone = 'prom'; go([{ x: GHAT_FOOT + 1, z }, { x: 21.6, z }, { x: rr(14.9, 16.4), z: z + rr(-10, 10) }]); return; }
+        if (r < 0.22) { go([{ x: SAND_X1 - rr(0, 1), z: p.z + rr(-15, 15) }]); p.after = 'water'; return; }
+        if (r < 0.45) return stand(3, 14, rr(-3, 3));
+        go([{ x: Math.max(SAND_X0 + 2, Math.min(SAND_X1 - 3, p.x + rr(-35, 35))), z: Math.max(g.z - 85, Math.min(g.z + 85, p.z + rr(-30, 30))) }]); return;
+      }
+      case 'water':
+        if (R() < 0.8) return stand(6, 30, RIVER + rr(-0.5, 0.5));
+        p.zone = 'sand'; go([{ x: SAND_X1 - rr(8, 30), z: p.z + rr(-20, 20) }]); return;
+      case 'kid':
+        if (R() < 0.25) return stand(1, 4, rr(-3, 3));
+        go([{ x: Math.max(SAND_X0 + 4, Math.min(SAND_X1 - 3, p.x + rr(-25, 25))), z: Math.max(g.z - 70, Math.min(g.z + 70, p.z + rr(-25, 25))) }]); return;
+      case 'watch': {
+        const d = p.d, face = Math.atan2(d.x - p.x, d.z - p.z);
+        if (R() < 0.75) return stand(3, 14, face + rr(-0.3, 0.3));
+        const a = Math.atan2(p.z - d.z, p.x - d.x) + rr(-0.5, 0.5), r = d.r + rr(5, 9);
+        go([{ x: d.x + Math.cos(a) * r, z: d.z + Math.sin(a) * r }]); return;
+      }
+      case 'jog': {
+        const dir = Math.sign(Math.cos(p.yaw)) || 1, z = p.z + dir * 200;
+        go([{ x: rr(14.9, 16.2), z: Math.abs(z) > LIM ? p.z - dir * 200 : z }]); return;
+      }
+      case 'city':
+        if (R() < 0.15) return stand(2, 8);
+        { const dir = Math.sign(Math.cos(p.yaw)) || 1; go([{ x: rr(-15.4, -13.2), z: Math.max(-LIM, Math.min(LIM, p.z + dir * rr(30, 120))) }]); }
+        return;
+    }
+    stand(3, 10);
+  }
+
+  // a blow from the player (or a car). Returns true if somebody was hit.
+  hit(p, fromX, fromZ, power = 1) {
+    const dx = p.x - fromX, dz = p.z - fromZ, d = Math.hypot(dx, dz) || 1;
+    const impulse = power >= 3 ? 3.2 : 0.65;
+    p.kx = dx / d * impulse; p.kz = dz / d * impulse; p.flinch = 1;
+    p.hp -= power; p.angry = (p.angry || 0) + 1; p.act = "idle"; p.chat = false;
+    if (p.hp <= 0) { p.mode = 'down'; p.downT = 0; p.timer = rr(6, 11); p.spd = 0; p.yaw = Math.atan2(-dx, -dz); }
+    else { p.mode = 'stagger'; p.timer = 0.45; }
+    this.panic(p.x, p.z, power >= 3 ? 13 : 7, p);
+    return true;
+  }
+  panic(x, z, r, except) {
+    for (const q of this.people) {
+      if (q === except || q.mode === 'down' || q.mode === 'fight') continue;
+      const dx = q.x - x, dz = q.z - z, d2 = dx * dx + dz * dz;
+      if (d2 > r * r || Math.abs(dz) > r) continue;
+      if (R() < 0.25 && q.zone !== 'jog') { q.mode = 'stand'; q.timer = rr(3, 8); q.look = Math.atan2(-dx, -dz); continue; }   // stop and stare
+      const d = Math.sqrt(d2) || 1;
+      q.mode = 'flee'; q.timer = rr(2.5, 5); q.fx = dx / d; q.fz = dz / d;
+    }
+  }
+  // Use the animated fist to pick a target on the same level and inside reach.
+  playerPunch(walker, obstacles) {
+    const hand = walker.av.hand()?.getWorldPosition(this._fist ||= new THREE.Vector3());
+    if (!hand) return null;
+    let best = null, closest = 0.66;
+    const fx = Math.sin(walker.yaw), fz = Math.cos(walker.yaw);
+    for (const p of this.people) {
+      if (p.mode === 'down' || p.mode === 'getup' || Math.abs(p.y - walker.y) > 0.85) continue;
+      const dx = p.x - walker.x, dz = p.z - walker.z;
+      if (dx * fx + dz * fz < 0.28 || Math.hypot(dx, dz) > 1.55) continue;
+      const d = Math.hypot(p.x - hand.x, p.y + p.s * 1.18 - hand.y, p.z - hand.z);
+      if (d >= closest || this.blockedStrike(walker.x, walker.z, p.x, p.z, walker.y, obstacles)) continue;
+      best = p; closest = d;
+    }
+    if (!best) return null;
+    this.hit(best, walker.x, walker.z, 1);
+    return best;
+  }
+
+  blockedStrike(x0, z0, x1, z1, y, vehicles) {
+    for (let i = 1; i < 5; i++) {
+      const x = THREE.MathUtils.lerp(x0, x1, i / 5), z = THREE.MathUtils.lerp(z0, z1, i / 5);
+      if (this.world.near(z).some((wall) => circleOBB(x, z, 0.13, wall))) return true;
+      for (const v of vehicles) {
+        if (Math.abs(v.y - y) > 1 || Math.abs(v.x - x) > v.dims.L || Math.abs(v.z - z) > v.dims.L) continue;
+        if (circleOBB(x, z, 0.13, vehicleBox(v, this._box ||= {}))) return true;
+      }
+    }
+    return false;
+  }
+
+  nearby(x, z, y, radius) {
+    return this.people.filter((p) => p.mode !== 'down' && p.mode !== 'getup' && Math.abs(p.y - y) < 0.75
+      && Math.abs(p.x - x) < radius && Math.abs(p.z - z) < radius);
+  }
+
+  update(t, dt, threats, focus, player, traffic, parked, camera) {
+    this.events.length = 0;
+    const contacts = [];
+    const W = this.world;
+    for (const G of this.groups) {
+      if (Math.abs(G.z - focus.z) > 140) continue;
+      G.t -= dt;
+      const live = G.mem.filter((q) => q.mode === 'stand' || q.mode === 'sit');
+      if (G.t <= 0 && live.length) {
+        G.t = rr(3, 8); G.spk = live[(R() * live.length) | 0];
+        for (const q of live) q.act = G.sit ? (q === G.spk ? 'sitL' : R() < 0.15 ? 'sitL' : 'sitG') : q === G.spk ? 'talk' : ['idle', 'fold', 'agree', 'headShake', 'yes', 'agree', 'no', 'talkI'][(R() * 8) | 0];
+      }
+      // listeners turn their heads to whoever is speaking
+      const sp = G.spk; if (sp) for (const q of live) q.head = q === sp ? 0 : Math.max(-0.9, Math.min(0.9, ang(Math.atan2(sp.x - q.x, sp.z - q.z) - q.yaw)));
+    }
+    const nearby = this.people.filter(p => Math.abs(p.z-focus.z)<96 && Math.abs(p.x-focus.x)<96);
+    const plaza = new Map(), cellAt = (x, z) => Math.floor(x * 0.66) * 4096 + Math.floor(z * 0.66);
+    for (const p of nearby) {
+      const cell = cellAt(p.x, p.z);
+      if (!plaza.has(cell)) plaza.set(cell, []);
+      plaza.get(cell).push(p);
+    }
+    for (const p of this.people) {
+      if (Math.abs(p.z - focus.z) > 230 || Math.abs(p.x - focus.x) > 210) continue;
+      const beforeX = p.x, beforeZ = p.z;
+      let want = 0, dir = null; p.flinch = Math.max(0, (p.flinch || 0) - dt * 3.8);
+      // speeding vehicles: jump clear, or get knocked down if too late
+      for (const th of threats) {
+        if (!th.fast) continue;
+        const dx = p.x - th.x, dz = p.z - th.z, d2 = dx * dx + dz * dz;
+        if (d2 > 24 || Math.abs(p.y - (th.y ?? 0)) > 1.4 || p.mode === 'down' || p.mode === 'getup') continue;
+        if (th.vx !== undefined) {
+          const speed = Math.max(1, Math.hypot(th.vx, th.vz)), ahead = (dx * th.vx + dz * th.vz) / speed;
+          const side = Math.abs(dx * th.vz - dz * th.vx) / speed;
+          if (ahead < -0.6 || ahead > 1.4 + speed * 0.8 || side > (th.width || 1.7) / 2 + 0.48) continue;
+        }
+        if (d2 < 1.65 && th.spd > 5) { this.hit(p, th.x - th.vx * 0.1, th.z - th.vz * 0.1, 3); p.kx = Math.max(-3.1, Math.min(3.1, th.vx * 0.22)); p.kz = Math.max(-3.1, Math.min(3.1, th.vz * 0.22)); if (th.player) this.events.push({ type: 'runover' }); break; }
+        if (p.mode !== 'flee' && p.mode !== 'fight') { const d = Math.sqrt(d2) || 1; p.mode = 'flee'; p.timer = 1.4; p.fx = dx / d; p.fz = dz / d; }
+      }
+      switch (p.mode) {
+        case 'stand':
+          p.timer -= dt;
+          if (p.timer <= 0) { this.decide(p); break; }
+          if (p.chat && p.mate) {
+            // face each other, take turns talking
+            const m = p.mate; p.look = Math.atan2(m.x - p.x, m.z - p.z);
+            p.ct -= dt; if (p.ct <= 0) { p.ct = rr(2.5, 7); p.spk = !p.spk; p.act = p.spk ? 'talk' : (R() < 0.3 ? 'agree' : 'idle'); m.act = p.spk ? (R() < 0.3 ? 'agree' : 'idle') : 'talk'; }
+          } else if (!p.G && !p.home && R() < dt * 0.25 && !p.phone) p.look = ang(p.look + rr(-1.1, 1.1));   // idle people turn now and then
+          dir = p.look; want = 0;
+          break;
+        case 'walk': {
+          const tg = p.path[0];
+          if (!tg) { if (p.after) { p.zone = p.after; p.after = null; } this.decide(p); break; }
+          const dx = tg.x - p.x, dz = tg.z - p.z, d = Math.hypot(dx, dz);
+          if (d < 0.5) { p.path.shift(); break; }
+          dir = Math.atan2(dx, dz); want = Math.min(p.v, d * 1.5 + 0.4);
+          break;
+        }
+        case 'sit':
+          p.timer -= dt; dir = p.look; want = 0;
+          if (p.timer <= 0) { p.mode = 'stand'; p.act = 'idle'; p.x += Math.sin(p.yaw) * 0.25; p.z += Math.cos(p.yaw) * 0.25; p.y = W.heightAt(p.x, p.z); p.timer = rr(1, 3); }
+          break;
+        case 'follow': {
+          const L = p.lead;
+          if (L.mode === 'sit') { p.mode = 'sit'; p.timer = 1e9; p.act = L.act; p.x = L.x - Math.cos(L.yaw) * 0.62 * p.side; p.z = L.z + Math.sin(L.yaw) * 0.62 * p.side; p.y = L.y; p.yaw = p.look = L.yaw; break; }
+          // keep to the partner's side; close the gap faster when behind
+          const fx = Math.sin(L.yaw), fz = Math.cos(L.yaw), back = Math.abs(p.side) > 1 ? 0.6 : 0;
+          let tx = L.x - Math.cos(L.yaw) * 0.6 * p.side - fx * back, tz = L.z + Math.sin(L.yaw) * 0.6 * p.side - fz * back;
+          let d = Math.hypot(tx - p.x, tz - p.z);
+          if (d > 3.5) { tx = L.x; tz = L.z; d = Math.hypot(tx - p.x, tz - p.z); }
+          if (L.spd > 0.25 || d > 0.35) { dir = d > 0.3 ? Math.atan2(tx - p.x, tz - p.z) : L.yaw; want = Math.min(d > 2.2 ? 2.8 : 1.85, (L.animSpeed || 0) + Math.max(0, d - 0.25) * 0.95); }
+          else { dir = L.chat ? Math.atan2(L.x - p.x, L.z - p.z) : L.look; want = 0; }
+          if (!L.chat && L.spd < 0.25) p.act = 'idle';
+          break;
+        }
+        case 'flee':
+          p.act = 'idle';
+          p.timer -= dt; dir = Math.atan2(p.fx, p.fz); want = 4.2;
+          if (p.timer <= 0) { p.mode = 'stand'; p.timer = rr(2, 6); p.look = ang(dir + Math.PI); }
+          break;
+        case 'stagger':
+          p.act = 'idle'; if (p.y < W.heightAt(p.x, p.z) - 0.1) p.y = W.heightAt(p.x, p.z);
+          p.timer -= dt; want = 0;
+          if (p.timer <= 0) { p.mode = player && p.angry >= 2 && p.zone !== 'kid' ? 'fight' : 'flee'; p.timer = p.mode === 'fight' ? rr(8, 14) : rr(3, 5); p.cd = 0.5; const d = Math.hypot(p.kx, p.kz) || 1; p.fx = p.kx / d; p.fz = p.kz / d; }
+          break;
+        case 'down':
+          p.timer -= dt; p.fall = Math.min(1, (p.fall || 0) + dt * 3.2); p.downT = (p.downT || 0) + dt;
+          if (p.timer <= 0) { p.mode = 'getup'; p.upT = 0; }
+          break;
+        case 'getup':
+          // the lay-to-idle mocap takes ~1.5 s: stay 'down' for collisions until it is done
+          p.upT = (p.upT || 0) + dt; p.fall = Math.max(0, 1 - p.upT / 1.5);
+          if (p.fall <= 0) { p.downT = 0; p.hp = 3; p.kx = p.kz = 0; p.mode = 'flee'; p.timer = rr(3, 6); p.fx = Math.sin(p.yaw + Math.PI); p.fz = Math.cos(p.yaw + Math.PI); }
+          break;
+        case 'fight': {
+          p.timer -= dt; p.cd -= dt; p.act = 'idle';
+          if (!player || p.timer <= 0) { p.mode = 'stand'; p.timer = rr(2, 5); p.angry = 0; break; }
+          const dx = player.x - p.x, dz = player.z - p.z, d = Math.hypot(dx, dz);
+          if (d > 25) { p.mode = 'stand'; p.timer = 3; break; }
+          dir = Math.atan2(dx, dz);
+          want = d > 1.22 ? Math.min(2.35, (d - 1.03) * 2.4) : 0;
+          const facing = Math.abs(ang(dir - p.yaw)) < 0.46;
+          const clear = d < 1.3 && facing && Math.abs(p.y - player.y) < 0.7
+            && !this.blockedStrike(p.x, p.z, player.x, player.z, p.y, [...parked, ...traffic.near(p.x, p.z, 5)]);
+          if (clear && p.cd <= 0) {
+            p.cd = PUNCH_LENGTH + rr(0.24, 0.72); p.doPunch = p.pside = -(p.pside || 1); p.hitAt = PUNCH_CONTACT;
+          }
+          if (p.hitAt > 0) {
+            want = 0;
+            p.hitAt -= dt;
+            if (p.hitAt <= 0 && clear) contacts.push(p);
+          }
+          break;
+        }
+      }
+      if (p.mode === 'stand' || p.mode === 'sit' || p.mode === 'follow') {
+        if (player && Math.abs(player.z - p.z) < 7 && Math.hypot(player.x - p.x, player.z - p.z) < 6) p.head = Math.max(-1.1, Math.min(1.1, ang(Math.atan2(player.x - p.x, player.z - p.z) - p.yaw)));
+        else if (!p.G && R() < dt * 0.3) p.head = R() < 0.5 ? 0 : rr(-0.9, 0.9);
+      } else p.head = 0;
+      const pad = Math.max(0.37, 0.46 * p.s);
+      const walls = W.near(p.z);
+      const push = this._push ||= {};
+      const hard = (x, z) => walls.some((wall) => circleOBB(x, z, pad, wall, push));
+      if (dir !== null && want > 0.1 && p.mode !== 'fight') {
+        const fx = Math.sin(dir), fz = Math.cos(dir), cell = cellAt(p.x, p.z);
+        let bias = 0;
+        for (let ix = -1; ix <= 1; ix++) for (let iz = -1; iz <= 1; iz++) {
+          for (const q of plaza.get(cell + ix * 4096 + iz) || []) {
+            if (q === p || Math.abs(q.y - p.y) > 0.7) continue;
+            const dx = q.x - p.x, dz = q.z - p.z, ahead = dx * fx + dz * fz, side = dx * fz - dz * fx;
+            if (ahead <= 0.05 || ahead > 1.25 || Math.abs(side) > 0.65) continue;
+            bias += (side >= 0 ? -1 : 1) * (1 - ahead / 1.25) * (0.65 - Math.abs(side));
+            if (ahead < 0.62 && Math.abs(side) < 0.46) want = Math.min(want, 0.46 + (q.animSpeed || 0) * 0.42);
+          }
+        }
+        dir += THREE.MathUtils.clamp(bias, -0.65, 0.65);
+        const test = (yaw) => hard(p.x + Math.sin(yaw) * 0.65, p.z + Math.cos(yaw) * 0.65);
+        if (test(dir)) {
+          const next = [0.48, -0.48, 0.98, -0.98, 1.45, -1.45].find((turn) => !test(dir + turn));
+          if (next === undefined) want = 0;
+          else { dir += next; want *= 0.75; }
+        }
+      }
+      if (dir !== null && p.mode !== 'down' && p.mode !== 'getup') {
+        const change = ang(dir - p.yaw), turn = (p.mode === 'fight' ? 8 : want > 2.5 ? 5.3 : 4.6) * dt;
+        p.yaw += Math.max(-turn, Math.min(turn, change));
+      }
+      const facing = dir === null ? 0 : Math.max(0, Math.cos(ang(dir - p.yaw)));
+      const goal = want * facing;
+      p.spd = THREE.MathUtils.lerp(p.spd, goal, 1 - Math.exp(-(goal > p.spd ? 4.2 : 8) * dt));
+      if (p.spd < 0.045) p.spd = 0;
+      const normalMove = p.spd > 0 && p.mode !== 'sit' && p.mode !== 'down' && p.mode !== 'getup';
+      if (normalMove) {
+        p.x += Math.sin(p.yaw) * p.spd * dt; p.z += Math.cos(p.yaw) * p.spd * dt;
+        this.clamp(p);
+        const cell = cellAt(beforeX, beforeZ);
+        let occupied = false;
+        for (let ix=-1; ix<=1 && !occupied; ix++) for (let iz=-1; iz<=1 && !occupied; iz++) {
+          for (const q of plaza.get(cell+ix*4096+iz) || []) {
+            if (q===p || Math.abs(q.y-p.y)>.8) continue;
+            const clearance = q.mode === 'sit' ? .72 : .50 * Math.min(1,(p.s+q.s)/2);
+            const after = (p.x-q.x)**2 + (p.z-q.z)**2;
+            if (after < clearance**2 && after < (beforeX-q.x)**2 + (beforeZ-q.z)**2) { occupied=true; break; }
+          }
+        }
+        if (occupied || (hard(p.x, p.z) && !hard(beforeX, beforeZ))) { p.x = beforeX; p.z = beforeZ; p.spd *= 0.36; }
+      }
+      const stepX = p.x - beforeX, stepZ = p.z - beforeZ;
+      if (p.kx || p.kz) {
+        p.x += p.kx * dt; p.z += p.kz * dt;
+        const decay = Math.exp(-dt * 8);
+        p.kx *= decay; p.kz *= decay;
+        if (Math.abs(p.kx) + Math.abs(p.kz) < 0.035) p.kx = p.kz = 0;
+      }
+      if (p.mode !== 'sit') {
+        if (p.x !== beforeX || p.z !== beforeZ) {
+          for (const wall of walls) {
+            const hit = circleOBB(p.x, p.z, pad, wall, push);
+            if (hit) { p.x += hit.x; p.z += hit.z; }
+          }
+        }
+      }
+      // Apply to every pose, including seated, staggered and fallen pedestrians.
+      const cars = [...traffic.near(p.x, p.z, 7), ...parked];
+      if (separatePedestrian(p, cars, pad)) {
+        p.spd *= 0.28;
+        if (p.mode === 'sit') { p.mode = 'stand'; p.act = 'idle'; p.timer = 2; }
+      }
+      if ((p.x !== beforeX || p.z !== beforeZ) && p.mode !== 'sit') p.y = W.heightAt(p.x, p.z);
+      const forward = Math.sin(p.yaw) * (p.x - beforeX) + Math.cos(p.yaw) * (p.z - beforeZ);
+      const distance = normalMove ? Math.min(Math.max(0, forward), Math.hypot(stepX, stepZ)) : 0;
+      p.animSpeed = distance / Math.max(dt, 0.001);
+      if (distance > 0) advanceGait(p, A.people[p.tpl], distance, p.animSpeed, p.gait, p.s);
+    }
+    const load = this.quality.budget || 0;
+    this.pool.limit = Math.max(20,this.pool.capacity - load*9);
+    const nearRange = this.quality.ultra ? 69 : this.quality.high ? 52 - load*6 : this.quality.low ? 25 : 40 - load*5;
+    const activeRange = camera.position.y > 32 ? 0 : nearRange;
+    const dir = camera.getWorldDirection(this._dir ||= new THREE.Vector3());
+    const flat = Math.hypot(dir.x, dir.z);
+    const cx = camera.position.x, cz = camera.position.z;
+    this.pool.update(this.people, cx, cz, dt, activeRange, (p) => {
+      const dx = p.x - cx, dz = p.z - cz;
+      return Math.abs(p.x - focus.x) < 220 && Math.abs(p.z - focus.z) < 230
+        && (Math.abs(dx) + Math.abs(dz) < 9 || dx * dir.x + dz * dir.z > Math.hypot(dx, dz) * flat * 0.20);
+    }, W.heightAt);
+    for (const p of contacts) {
+      const hand = p.av?.hand()?.getWorldPosition(this._fist ||= new THREE.Vector3());
+      if (!hand || Math.hypot(hand.x - player.x, hand.y - player.y - 1.20, hand.z - player.z) < 0.68) {
+        this.events.push({ type: 'hitPlayer', from: p, dmg: rr(5, 10) });
+      }
+    }
+    this.write(camera);
+    return this.events;
+  }
+
+  write(camera) {
+    const o = this._o, px = camera.position.x, pz = camera.position.z;
+    const dir = camera.getWorldDirection(this._dir ||= new THREE.Vector3());
+    const flat = Math.hypot(dir.x, dir.z);
+    const limit = this.quality.low ? 150 : 235;
+    let n = 0;
+    for (const p of this.people) {
+      if (p.av || p.fall > 0.5) continue;
+      const dx = p.x - px, dz = p.z - pz;
+      if (Math.abs(dx) > limit || Math.abs(dz) > limit) continue;
+      const dist = Math.hypot(dx, dz);
+      if (dist > limit || (dist > 22 && flat > 0.25 && dx * dir.x + dz * dir.z < dist * flat * 0.18)) continue;
+      o.position.set(p.x, p.y - (p.mode === 'sit' && p.act === 'sitG' ? 0.3 : 0), p.z);
+      o.scale.setScalar(p.s);
+      o.updateMatrix(); this.mesh.setMatrixAt(n, o.matrix);
+      this.tpl.array[n] = p.tpl;
+      const frames = A.peopleAtlas.walkFrames;
+      this.pose.array[n] = p.mode === 'sit' ? 1 : p.animSpeed > 0.095
+        ? 2 + (p.animSpeed > 2.55 ? frames : 0) + Math.floor((p.phase ?? p.ph) * frames) : 0;
+      n++;
+    }
+    this.mesh.count = n;
+    if (n) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+      this.pose.needsUpdate = true;
+      this.tpl.needsUpdate = true;
+    }
+  }
+}
