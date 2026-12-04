@@ -4,6 +4,7 @@ import { GLTFLoader } from '../lib/addons/GLTFLoader.js';
 import { mergeGeometries } from '../lib/addons/BufferGeometryUtils.js';
 import { getBones, reach } from './rig.js';
 import * as SkeletonUtils from '../lib/addons/SkeletonUtils.js';
+import { SCORPIO_S11, Z_BLACK, finishScorpioS11, scorpioS11Lamps } from './scorpio-s11.js';
 
 // Real assets: Indian traffic pack (traffic.glb), scanned/modelled Indian people (skinned),
 // Mixamo clips (Xbot) retargeted onto them, Poly Haven PBR textures + HDRIs.
@@ -12,7 +13,7 @@ import * as SkeletonUtils from '../lib/addons/SkeletonUtils.js';
 export const VARIANTS = {
   hatch: ['Swift', 'Baleno', 'Alto', 'Swift', 'Alto', 'Baleno'],
   sedan: ['Creta', 'Brezza', 'Ertiga', 'Swift', 'Innova', 'Creta', 'Ertiga'],
-  suv: ['Scorpio', 'Bolero', 'Scorpio', 'Bolero', 'Fortuner', 'Thar', 'Roxx', 'Scorpio', 'Innova', 'Brezza', 'Thar', 'Roxx'],
+  suv: ['Scorpio', 'Bolero', 'Scorpio', 'Bolero', 'Fortuner', 'Thar', 'Roxx', 'Scorpio', 'Innova', 'Brezza', 'Thar', 'Roxx', 'Scorpio', 'ScorpioS11'],
   auto: ['Auto', 'Erick', 'Auto', 'Erick', 'Auto'],
   bus: ['Bus'],
   truck: ['Truck'],
@@ -154,7 +155,7 @@ function prepVehicle(node, fix = {}) {
 }
 
 // Real Indian cars (Sketchfab CC-BY, re-exported with assets/models/cars/<Name>.glb)
-export const CARS = ['Scorpio', 'Bolero', 'Thar', 'Roxx', 'Fortuner', 'Creta', 'Baleno', 'Swift', 'Innova', 'Alto', 'Ertiga', 'Brezza', 'Auto', 'Erick', 'Truck', 'Bus'];
+export const CARS = ['Scorpio', 'ScorpioS11', 'Bolero', 'Thar', 'Roxx', 'Fortuner', 'Creta', 'Baleno', 'Swift', 'Innova', 'Alto', 'Ertiga', 'Brezza', 'Auto', 'Erick', 'Truck', 'Bus'];
 const CAR_FIX = { Creta: { material_20: { map: null, color: new THREE.Color(0xd6dadc) } }, Thar: { aiStandardSurface37SG: { color: new THREE.Color(0x6a0a08), roughness: 0.15 } } };
 
 // Cars that have a separate full-detail model in assets/models/cars/hi/
@@ -221,7 +222,9 @@ async function loadVehicles() {
   cars.forEach((g, i) => {
     const node = g.scene.getObjectByName('veh_' + CARS[i]) || g.scene;
     polishCar(node);
+    if (CARS[i] === SCORPIO_S11) finishScorpioS11(node, vehiclePartName);
     A.veh[CARS[i]] = prepVehicle(node, CAR_FIX[CARS[i]]);
+    if (CARS[i] === SCORPIO_S11) { scorpioS11Lamps(A.veh[CARS[i]]); A.veh[CARS[i]].paint = Z_BLACK; }   // traffic keeps it Z-black
   });
   // Traffic and parking request the original meshes as they approach the camera.
   const query = new URLSearchParams(location.search);
