@@ -5,6 +5,7 @@
 // plus real-map extras: bounds, offRoad, zoneAt, spawn, resetPose, drawMinimap, lanePaths, osm.
 import * as THREE from 'three';
 import { A, pbrTop } from '../assets.js';
+import { Avatar } from '../people.js';
 import * as TX from '../tex.js';
 import { rng } from '../geo.js';
 import { loadOSM, Carriageway, RoadIndex, Land, EMB, GROUND, CW_IN, CW_OUT, PARAPET, LANES, ring } from './data.js';
@@ -410,8 +411,43 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
 export { ring };
 
 // Stand-ins for the crowd / roadside life systems (they are laid out for the compressed world).
-export function noCrowd() {
-  return { people: [], nearby: () => [], playerPunch: () => null, update: () => [] };
+// No crowd is laid out on the real map yet. People you drag out of vehicles still need to land,
+// get up and run off, so they get their own avatars here.
+export function noCrowd(scene, world) {
+  const out = [];
+  const crowd = {
+    people: [], nearby: () => [], playerPunch: () => null,
+    eject(x, z, y, ax, az, tpl, focus, flee = false) {
+      const t = A.people[tpl] || A.people[0];
+      if (!t || !scene) return null;
+      const av = new Avatar(t); av.shadow(true);
+      av.root.position.set(x, y, z); scene.add(av.root);
+      const e = { av, x, z, y, ax, az, t: 0, flee, yaw: flee ? Math.atan2(ax, az) : Math.atan2(-ax, -az) };
+      av.root.rotation.y = e.yaw; out.push(e); return e;
+    },
+    update(t, dt) {
+      for (let i = out.length - 1; i >= 0; i--) {
+        const e = out[i], av = e.av; e.t += dt;
+        const down = e.flee ? 0 : 0.75, up = e.flee ? 0 : 1.5;
+        if (e.t < down) {
+          const k = Math.max(0, 1 - e.t / 0.6);   // thrown clear: slide out over the first moments
+          e.x += e.ax * 2.4 * k * dt; e.z += e.az * 2.4 * k * dt;
+          av.downPose('knock', e.t, dt);
+        } else if (e.t < down + up) av.downPose('getup', e.t - down, dt);
+        else {
+          e.yaw = Math.atan2(e.ax, e.az);
+          const v = 3.6;   // everyone who gets up runs for it
+          e.x += e.ax * v * dt; e.z += e.az * v * dt;
+          av.move(v, dt, 'idle', 'run');
+        }
+        e.y = world ? world.heightAt(e.x, e.z, e.y) : e.y;
+        av.root.position.set(e.x, e.y, e.z); av.root.rotation.y = e.yaw;
+        if (e.t > down + up + 9) { av.root.removeFromParent(); out.splice(i, 1); }
+      }
+      return [];
+    },
+  };
+  return crowd;
 }
 export function noLife() {
   return { drift: [], threats: () => {}, update: () => {}, lastSmash: 0 };

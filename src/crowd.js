@@ -189,7 +189,7 @@ export class Crowd {
   // ---------- behaviour ----------
   // where may this person stand? clamp into their zone so nobody wanders onto the carriageway
   clamp(p) {
-    if (p.mode === 'sit') return;
+    if (p.mode === 'sit' || p.zone === 'road') return;
     const inGhat = C.GHATS.find((g) => Math.abs(p.z - g.z) < g.len / 2 - 0.8);
     if (p.x > 12.9 && p.x < 22) { p.x = Math.max(13.2, Math.min(inGhat ? 22 : 21.5, p.x)); return; }
     if (p.x >= 22 && p.x < C.SLOPE_R) { if (!inGhat && p.x < GHAT_FOOT) p.x = p.x < 30 ? 21.5 : C.SLOPE_R; return; }
@@ -220,6 +220,15 @@ export class Crowd {
         const h = p.home; if (Math.hypot(h.x - p.x, h.z - p.z) > 0.6) { go([{ x: h.x, z: h.z }]); return; }
         if (p.G.sit) { p.act = 'sitG'; return sitBack(); }
         return stand(1e9, 1e9, Math.atan2(p.G.x - p.x, p.G.z - p.z));
+      }
+      case 'road': {
+        // dragged out of a vehicle: get off the carriageway to the nearest footpath (on a bridge deck
+        // there is nowhere to go, so wait at the side)
+        const deck = p.y - this.world.heightAt(p.x, p.z) > 1.5;
+        if (deck || Math.abs(p.z) > LIM) return stand(4, 9);
+        const tx = p.x > 0 ? rr(14.6, 16.2) : rr(-15.6, -13.6);
+        p.after = p.x > 0 ? 'prom' : 'city';
+        return go([{ x: tx, z: p.z + rr(-3, 3) }], rr(1.3, 1.6));
       }
       case 'sandsit': p.act = 'sitG'; return sitBack();
       case 'chair':
@@ -297,7 +306,7 @@ export class Crowd {
   }
   // A driver or rider you dragged out of their vehicle: borrow someone far off-screen (same avatar
   // when possible), put them at the door and throw them down on the road away from the vehicle.
-  eject(x, z, y, awayX, awayZ, tpl, focus) {
+  eject(x, z, y, awayX, awayZ, tpl, focus, flee = false) {
     let best = null, bd = -1;
     for (const q of this.people) {
       if (q.mode === 'down' || q.mode === 'getup' || q.mode === 'fight' || q.mode === 'sit' || q.G || q.mate) continue;
@@ -309,12 +318,16 @@ export class Crowd {
     if (!best) return null;
     const p = best;
     p.x = x; p.z = z; p.y = y; p.path.length = 0; p.act = 'idle'; p.chat = false; p.body = null; p.dive = null;
-    p.home = null; p.phone = false; p.zone = 'road';
+    p.home = null; p.phone = false; p.zone = 'road'; p.after = null; p.seat = null;
     p.hp = 0; p.angry = 2; p.flinch = 1; p.heavy = true;
     p.kx = awayX * 2.4; p.kz = awayZ * 2.4;
     // he lands on his back, facing the vehicle he was pulled from
-    p.mode = 'down'; p.downT = 0; p.fall = 0; p.fallClip = 'knock'; p.timer = rr(3.2, 5.5); p.spd = 0;
+    p.mode = 'down'; p.downT = 0; p.fall = 0; p.fallClip = 'knock'; p.timer = rr(0.55, 0.9); p.spd = 0; p.scram = true;
     p.yaw = p.look = Math.atan2(-awayX, -awayZ);
+    if (flee) {   // a passenger: scrambles out and runs
+      p.hp = 3; p.angry = 0; p.heavy = false; p.kx = p.kz = 0; p.fall = 0;
+      p.mode = 'flee'; p.timer = rr(2.5, 4); p.fx = awayX; p.fz = awayZ; p.yaw = p.look = Math.atan2(awayX, awayZ);
+    }
     this.panic(x, z, 9, p);
     return p;
   }
@@ -499,7 +512,7 @@ export class Crowd {
           if (p.timer <= 0) { p.mode = 'stand'; p.timer = rr(2, 6); p.look = ang(dir + Math.PI); p.dive = null; }
           break;
         case 'stagger':
-          p.act = 'idle'; if (p.y < W.heightAt(p.x, p.z) - 0.1) p.y = W.heightAt(p.x, p.z);
+          p.act = 'idle'; { const gy = W.heightAt(p.x, p.z, p.zone === 'road' ? p.y : undefined); if (p.y < gy - 0.1) p.y = gy; }
           p.timer -= dt; want = 0;
           if (p.timer <= 0) { p.mode = player && p.angry >= 2 && p.zone !== 'kid' ? 'fight' : 'flee'; p.timer = p.mode === 'fight' ? rr(8, 14) : rr(3, 5); p.cd = 0.5; const d = Math.hypot(p.kx, p.kz) || 1; p.fx = p.kx / d; p.fz = p.kz / d; }
           break;
@@ -510,7 +523,10 @@ export class Crowd {
         case 'getup':
           // the lay-to-idle mocap takes ~1.5 s: stay 'down' for collisions until it is done
           p.upT = (p.upT || 0) + dt; p.fall = Math.max(0, 1 - p.upT / 1.5);
-          if (p.fall <= 0) { p.downT = 0; p.hp = 3; p.kx = p.kz = 0; p.mode = 'flee'; p.timer = rr(3, 6); p.fx = Math.sin(p.yaw + Math.PI); p.fz = Math.cos(p.yaw + Math.PI); }
+          if (p.fall <= 0) {
+            p.downT = 0; p.hp = 3; p.kx = p.kz = 0; p.mode = 'flee'; p.timer = rr(3, 6); p.fx = Math.sin(p.yaw + Math.PI); p.fz = Math.cos(p.yaw + Math.PI);
+            if (p.scram) { p.scram = false; p.angry = 0; p.timer = rr(4, 6.5); }   // dragged out of his car: he legs it, like on the street
+          }
           break;
         case 'fight': {
           p.timer -= dt; p.cd -= dt; p.act = 'idle';
@@ -632,7 +648,7 @@ export class Crowd {
         p.spd *= 0.28;
         if (p.mode === 'sit') { p.mode = 'stand'; p.act = 'idle'; p.timer = 2; }
       }
-      if ((p.x !== beforeX || p.z !== beforeZ) && p.mode !== 'sit') p.y = W.heightAt(p.x, p.z);
+      if ((p.x !== beforeX || p.z !== beforeZ) && p.mode !== 'sit') p.y = W.heightAt(p.x, p.z, p.zone === 'road' ? p.y : undefined);
       const forward = Math.sin(p.yaw) * (p.x - beforeX) + Math.cos(p.yaw) * (p.z - beforeZ);
       const distance = normalMove ? Math.min(Math.max(0, forward), Math.hypot(stepX, stepZ)) : 0;
       p.animSpeed = distance / Math.max(dt, 0.001);

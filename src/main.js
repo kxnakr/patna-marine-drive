@@ -13,7 +13,7 @@ import { TYPES } from './vehicles.js';
 import { PUNCH_CONTACT, PUNCH_LENGTH } from './people.js';
 import { HUD } from './hud.js';
 import { Sound } from './audio.js';
-import { loadAll, loadHi, A, VARIANTS } from './assets.js';
+import { loadAll, loadHi, A, VARIANTS, seatedPerson } from './assets.js';
 
 const Q = new URLSearchParams(location.search);
 // ?map=real: the real-scale OSM corridor (src/realmap/); default is the compressed 3 km world
@@ -82,7 +82,7 @@ function updateLampLights(fx, fz) {
 const traffic = new Traffic(scene, perLane, quality, world.parked);
 if (REAL) (await import('./realmap/traffic-bridge.js')).adoptTraffic(traffic, world);
 // the crowd and roadside life are laid out for the compressed world: stand-ins on the real map for now
-const crowd = REAL ? realmap.noCrowd() : new Crowd(scene, world.stallSpots, world, quality);
+const crowd = REAL ? realmap.noCrowd(scene, world) : new Crowd(scene, world.stallSpots, world, quality);
 const life = REAL ? realmap.noLife() : new LifeFX(scene, world, quality);
 traffic.cam = camera;
 // Upload streamed textures between presentation frames while the instanced car stays visible.
@@ -323,38 +323,134 @@ function nearestEnterable() {
   for (const v of traffic.near(walker.x, walker.z, 9)) check('ai', v);
   return best;
 }
-// Taking a vehicle from someone: face the driver's door, grab and yank, and they hit the road.
+// Taking a vehicle from someone. Cars: walk to the driver's door, pull it open, reach in, drag the
+// driver out onto the road, get in and shut the door. Bikes, autos and big vehicles have no door:
+// you grab the rider or driver and yank them off.
 let jack = null;
-const JACK_GRAB = 0.32, JACK_TIME = 0.9;
+const DOORED = /^(hatch|sedan|suv)$/;
 function startJack(t) {
-  const v = t.v, o = vehicleBox(v);
-  // driver's door is on the right in India (vehicle -x side); bikes: whichever side you stand on
+  const v = t.v, o = vehicleBox(v), seat = v.seats?.[0];
+  const who = seat ? seat.who : [0, 1, 3, 5, 6][(Math.random() * 5) | 0];
+  v.speed = 0; v.jacked = true;
+  if (DOORED.test(v.type) && !doorClear(v)) { v.jacked = false; hud.toast("Can't get to the driver's door"); return; }
+  if (DOORED.test(v.type)) {
+    // swap the traffic car for a full vehicle now, so its door can open
+    const pv = new PlayerVehicle(scene, v.type, v.variant, { paint: v.pcol });
+    pv.x = v.x; pv.z = v.z; pv.y = v.y; pv.yaw = v.yaw;
+    traffic.hide(v); v.jacked = false; parked.push(pv);
+    // everyone who was in it stays in it until the door opens
+    pv.npcs = (v.seats || []).map((st, i) => {
+      const g = new THREE.Group(); g.position.set(st.x, st.y, st.z); g.scale.setScalar(st.scale);
+      for (const m of seatedPerson(st.who, i === 0 ? 'drive' : 'sitC')) g.add(m.clone());
+      g.userData.seat = st; pv.body.add(g); return g;
+    });
+    pv.npc = pv.npcs[0] || null;
+    trimParked(pv);
+    pv.render(0, traffic.night);
+    if (pv.door) {
+      const h = pv.door.position;
+      jack = { t: 0, pv, who, seat: seat || { x: -0.4, y: 0.9, z: h.z - 0.6 }, stand: [h.x - 0.62, h.z - 1.0], thrown: false, kind: 'door' };
+      return;
+    }
+    // no door could be cut: fall back to the quick yank
+    t = { kind: 'own', v: pv };
+  }
   const lx = (walker.x - v.x) * o.c - (walker.z - v.z) * o.s;
   const side = v.type === 'bike' ? Math.sign(lx) || -1 : -1;
-  const seat = v.seats?.[0], fore = seat ? seat.z : 0;
-  const off = side * (o.hw + 0.45);
-  const dx = v.x + off * o.c + fore * o.s, dz = v.z - off * o.s + fore * o.c;
-  walker.yaw = Math.atan2(v.x - walker.x, v.z - walker.z);
-  v.speed = 0; v.jacked = true;
-  jack = { t: 0, target: t, door: { x: dx, z: dz }, out: { x: side * o.c, z: -side * o.s }, who: seat ? seat.who : [0, 1, 3, 5, 6][(Math.random() * 5) | 0], thrown: false };
+  const fore = seat ? seat.z : 0, off = side * (o.hw + 0.45);
+  jack = { t: 0, target: t, kind: 'yank', who, thrown: false,
+    door: { x: v.x + off * o.c + fore * o.s, z: v.z - off * o.s + fore * o.c }, out: { x: side * o.c, z: -side * o.s } };
   walker.av.punch(1);
 }
-function updateJack(dt) {
-  const j = jack, v = j.target.v;
-  j.t += dt; v.speed = 0;
-  // step in to the door while the arm goes out
-  const dx = j.door.x - j.out.x * 0.55 - walker.x, dz = j.door.z - j.out.z * 0.55 - walker.z, d = Math.hypot(dx, dz);
-  if (d > 0.05) { const s = Math.min(d, dt * 2.4) / d; walker.x += dx * s; walker.z += dz * s; walker._px = walker.x; walker._pz = walker.z; }
-  walker.yaw = Math.atan2(v.x - walker.x, v.z - walker.z);
-  if (!j.thrown && j.t >= JACK_GRAB) {
-    j.thrown = true;
-    crowd.eject(j.door.x + j.out.x * 0.5, j.door.z + j.out.z * 0.5, world.heightAt(j.door.x, j.door.z, v.y), j.out.x, j.out.z, j.who, walker);
-    if (v.type === 'bike') hud.toast('Rider dragged off!');
+// Room on the driver's side for the door to swing and for you to stand?
+function doorClear(v) {
+  const o = vehicleBox(v), others = [...parked, ...traffic.near(v.x, v.z, 14)].filter((q) => q !== v && sameLevel(v.y, 1.6, q));
+  const seatZ = v.seats?.[0]?.z ?? 0;
+  for (const [lx, lz] of [[-(o.hw + 0.55), seatZ - 0.4], [-(o.hw + 0.75), seatZ + 0.3], [-(o.hw + 0.35), seatZ + 0.6]]) {
+    const x = v.x + lx * o.c + lz * o.s, z = v.z - lx * o.s + lz * o.c, y = world.heightAt(x, z, v.y);
+    // a kerb or a low median doesn't stop a door: only what stands at door height does
+    if (Math.abs(y - v.y) > 0.6) return false;
+    if (world.near(z).some((wall) => circleOBB(x, z, 0.05, wall, undefined, v.y + 0.8))) return false;
+    if (others.some((q) => circleOBB(x, z, 0.25, vehicleBox(q)))) return false;
   }
-  if (j.t >= JACK_TIME) { jack = null; v.jacked = false; enter(j.target); }
+  return true;
+}
+function trimParked(keep) {
+  while (parked.length > 6) {
+    const old = parked.find((p) => p !== car && p !== keep);
+    if (!old) break;
+    old.dispose(); parked.splice(parked.indexOf(old), 1);
+  }
+}
+// Throw the driver out and let any passengers scramble out and run (also used if the jack is cut short).
+function emptyVehicle(pv, j) {
+  if (j.thrown) return;
+  j.thrown = true;
+  const c = Math.cos(pv.yaw), s = Math.sin(pv.yaw);
+  for (const g of pv.npcs || []) {
+    const st = g.userData.seat, driver = g === pv.npc;
+    g.removeFromParent();
+    // the driver comes out of the driver's door (-x side); passengers out of their own side
+    const side = driver ? -1 : Math.sign(st.x) || 1;
+    const lx = side * (pv.dims.W / 2 + (driver ? 0.75 : 0.5)), lz = st.z + (driver ? 0.2 : 0);
+    const x = pv.x + lx * c + lz * s, z = pv.z - lx * s + lz * c;
+    const ox = side * c - (driver ? s * 0.6 : 0), oz = -side * s - (driver ? c * 0.6 : 0), l = Math.hypot(ox, oz);
+    crowd.eject(x, z, world.heightAt(x, z, pv.y), ox / l, oz / l, st.who, walker, !driver);
+  }
+  pv.npcs = []; pv.npc = null;
+}
+function abortJack() {
+  if (!jack) return;
+  if (jack.kind === 'door') { emptyVehicle(jack.pv, jack); jack.pv.doorHold = 0; }
+  else { jack.target.v.jacked = false; }
+  jack = null;
+}
+const toWorld = (pv, lx, lz) => { const c = Math.cos(pv.yaw), s = Math.sin(pv.yaw); return [pv.x + lx * c + lz * s, pv.z - lx * s + lz * c]; };
+function stepWalkerTo(x, z, dt, speed) {
+  const dx = x - walker.x, dz = z - walker.z, d = Math.hypot(dx, dz);
+  if (d > 0.03) { const k = Math.min(d, dt * speed) / d; walker.x += dx * k; walker.z += dz * k; walker._px = walker.x; walker._pz = walker.z; }
+  return d;
+}
+function updateJack(dt) {
+  const j = jack; j.t += dt;
+  if (j.kind === 'yank') {
+    const v = j.target.v; v.speed = 0;
+    stepWalkerTo(j.door.x - j.out.x * 0.55, j.door.z - j.out.z * 0.55, dt, 2.4);
+    walker.yaw = Math.atan2(v.x - walker.x, v.z - walker.z);
+    if (!j.thrown && j.t >= 0.32) {
+      j.thrown = true;
+      crowd.eject(j.door.x + j.out.x * 0.5, j.door.z + j.out.z * 0.5, world.heightAt(j.door.x, j.door.z, v.y), j.out.x, j.out.z, j.who, walker);
+      // passengers (auto, bus, truck cab) jump out and run
+      const c = Math.cos(v.yaw), s = Math.sin(v.yaw);
+      for (const st of (v.seats || []).slice(1)) {
+        const side = Math.sign(st.x) || 1, lx = side * ((v.dims?.W || 1.6) / 2 + 0.6);
+        const x = v.x + lx * c + st.z * s, z = v.z - lx * s + st.z * c;
+        crowd.eject(x, z, world.heightAt(x, z, v.y), side * c, -side * s, st.who, walker, true);
+      }
+      if (v.type === 'bike') hud.toast('Rider dragged off!');
+    }
+    if (j.t >= 0.9) { jack = null; v.jacked = false; enter(j.target); }
+    return;
+  }
+  const pv = j.pv;
+  pv.vx = pv.vz = 0;
+  const [sx, sz] = toWorld(pv, j.stand[0], j.stand[1]);
+  const [cx, cz] = toWorld(pv, j.seat.x, j.seat.z);
+  // 1) walk up to the door, 2) pull it open, 3) reach in and haul him out, 4) get in, shut it
+  if (j.t < 0.55) stepWalkerTo(sx, sz, dt, 3.2);
+  if (j.t >= 0.3) pv.doorHold = 1;
+  walker.yaw = Math.atan2(cx - walker.x, cz - walker.z);
+  if (j.t >= 0.95 && !j.reach) { j.reach = true; walker.av.punch(1); }
+  if (j.t >= 1.2) emptyVehicle(pv, j);
+  if (j.t >= 1.2 && j.t < 1.7) stepWalkerTo(cx, cz, dt, 2.2);
+  if (j.t >= 1.7) {
+    jack = null; pv.doorHold = 0; pv.doorPulse = 0.25;
+    hud.toast('Vehicle hijacked!');
+    enter({ kind: 'own', v: pv });
+  }
 }
 function enter(t) {
-  if (t.kind === 'own') { car = t.v; }
+  if (t.kind === 'own') { car = t.v; if (car.npcs?.length) emptyVehicle(car, {}); }
   else {
     const v = t.v;
     const pv = new PlayerVehicle(scene, v.type, v.variant, { paint: v.pcol });
@@ -362,7 +458,7 @@ function enter(t) {
     traffic.hide(v); parked.push(pv); car = pv;
     hud.toast(v.type === 'bike' ? 'Bike borrowed. Ride safe!' : v.type === 'auto' ? 'Auto-rickshaw hijacked!' : 'Vehicle hijacked!');
     // keep at most 6 player vehicles around
-    while (parked.length > 6) { const old = parked.find((p) => p !== car); old.dispose(); parked.splice(parked.indexOf(old), 1); }
+    trimParked(car);
   }
   car.setDriven(true); walker.group.visible = false; mode = 'car'; camS.yaw = car.yaw; camS.init = false;
   const current = car;
@@ -394,6 +490,7 @@ function exitCar() {
     return true;
   });
   if (!exit) { hud.toast('No room to open a door'); return; }
+  if (car.door && exit[0] === -1) car.doorPulse = 0.9;
   car.setDriven(false);
   walker.yaw = car.yaw; walker._px = walker.x;
   walker.speed = 0; walker.vy = 0; walker.ground = true;
@@ -450,7 +547,7 @@ function step(dt) {
   if (!started) { inputCache.up = inputCache.down = inputCache.steer = 0; inputCache.hand = false; }
 
   // fists: E / left click on foot
-  if ((once.has('KeyE') || once.has('Mouse0')) && started && mode === 'foot' && punchCd <= 0 && !wasted) {
+  if ((once.has('KeyE') || once.has('Mouse0')) && started && mode === 'foot' && punchCd <= 0 && !wasted && !jack) {
     if (walker.av.punch(punchSide)) {
       punchSide = -punchSide; punchCd = PUNCH_LENGTH + 0.02; punchAt = PUNCH_CONTACT;
     }
@@ -475,6 +572,7 @@ function step(dt) {
   for (const p of parked) p.update(dt, inputCache, world, traffic, parked, traffic.night);
   if (car.impact > 3) sound.crash(car.impact);
   if (mode === 'foot') {
+    if (jack && (wasted > 0 || hp <= 0)) abortJack();
     if (jack) { inputCache.mx = inputCache.mz = 0; inputCache.run = inputCache.jump = false; updateJack(dt); }
     if (mode === 'foot') walker.update(dt, inputCache, camS.yaw + camS.uYaw, world, traffic, solidCars, crowd.nearby(walker.x, walker.z, walker.y, 1.6));
     if (punchAt > 0) {
@@ -594,7 +692,7 @@ if (Q.has('capture')) {
   // deterministic stepping for headless checks
   window.__step = (dt, keysDown = []) => { keys.clear(); keysDown.forEach((c) => keys.add(c)); step(dt); };
   window.__press = (c) => once.add(c);
-  window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, camS, camera, renderer, crowd, life, get hp() { return hp; } };
+  window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, camS, camera, renderer, crowd, life, get hp() { return hp; }, set hp(v) { hp = v; }, get jack() { return jack; }, get parked() { return parked; } };
 } else {
   // Resolve and upload the first visible frame while the loading screen is still up.
   updateCamera(.016);

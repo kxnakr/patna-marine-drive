@@ -36,6 +36,124 @@ function steeringPivot(src) {
   return pivot;
 }
 
+// The driver's door (front right; India drives on the left, the driver sits on the vehicle's -x side)
+// cut out of the body so it can swing open on a hinge at its front edge. The source models have their
+// doors merged into the shell, so the shell is clipped exactly along the door's outline planes: clean,
+// straight shut lines instead of ragged triangles.
+function splitDriverDoor(src, wheels, dims) {
+  const fw = wheels.find((w) => w.front && w.pivot.position.x < 0);
+  if (!fw) return null;
+  src.updateMatrixWorld(true);
+  const meshes = []; src.traverse((o) => { if (o.isMesh && !o.isSkinnedMesh && o.geometry.attributes.position) meshes.push(o); });
+  const shell = new THREE.Box3();
+  for (const o of meshes) if (!/^int/.test(o.name)) { o.geometry.computeBoundingBox(); shell.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld)); }
+  const r = fw.r, zf = fw.pivot.position.z - r * 1.1, len = THREE.MathUtils.clamp(dims.L * 0.25, 0.95, 1.3), zb = zf - len;
+  const y0 = r * 0.98, v = new THREE.Vector3();
+  // the door skin: the body's side at door height between the wheel arches (flares, steps and
+  // mirrors stick out further than the door itself)
+  let xs = Infinity;
+  for (const o of meshes) {
+    if (/^int/.test(o.name)) continue;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (v.y > y0 + 0.15 && v.y < y0 + 0.55 && v.z < zf - 0.2 && v.z > zb + 0.2 && v.x < xs) xs = v.x;
+    }
+  }
+  if (!isFinite(xs) || xs > shell.min.x + 0.35) xs = shell.min.x;
+  const xi = xs + 0.3;
+  // the door's top is the window frame on the side of the body, not the roof rails
+  let y1 = -Infinity;
+  for (const o of meshes) {
+    if (/^int/.test(o.name)) continue;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (v.x < xs + 0.14 && v.z < zf - 0.15 && v.z > zb + 0.15 && v.y > y1) y1 = v.y;
+    }
+  }
+  if (!isFinite(y1)) return null;
+  y1 -= 0.015;
+  // inside: x < xi, zb < z < zf, y0 < y < y1   (each plane as [axis, value, keep-if-less])
+  const planes = [[0, xi, true], [2, zf, true], [2, zb, false], [1, y0, false], [1, y1, true]];
+  const hinge = new THREE.Vector3(xs + 0.04, 0, zf);
+  const door = new THREE.Group(); door.position.copy(hinge);
+  let moved = 0;
+  for (const o of meshes) {
+    const g0 = o.geometry, pos = g0.attributes.position, idx = g0.index;
+    const names = Object.keys(g0.attributes).filter((k) => !g0.attributes[k].isInterleavedBufferAttribute);
+    if (names.length !== Object.keys(g0.attributes).length) continue;
+    const sizes = names.map((k) => g0.attributes[k].itemSize);
+    const world = o.matrixWorld, n = idx ? idx.count : pos.count, vi = (i) => (idx ? idx.getX(i) : i);
+    const keep = [], bodyExtra = [], doorTris = [];
+    const P = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    // a polygon vertex: world position + every attribute's values
+    const vert = (k, wp) => ({ p: wp.clone(), a: names.map((nm, j) => { const at = g0.attributes[nm], out = []; for (let c = 0; c < sizes[j]; c++) out.push(at.getComponent(k, c)); return out; }) });
+    const lerp = (A, B, t) => ({ p: A.p.clone().lerp(B.p, t), a: A.a.map((x, j) => x.map((val, c) => val + (B.a[j][c] - val) * t)) });
+    const clip = (poly, [ax, val, less]) => {
+      const inn = [], out = [];
+      for (let i = 0; i < poly.length; i++) {
+        const A = poly[i], B = poly[(i + 1) % poly.length];
+        const da = (A.p.getComponent(ax) - val) * (less ? 1 : -1), db = (B.p.getComponent(ax) - val) * (less ? 1 : -1);
+        if (da <= 0) inn.push(A); else out.push(A);
+        if ((da < 0 && db > 0) || (da > 0 && db < 0)) { const X = lerp(A, B, da / (da - db)); inn.push(X); out.push(X); }
+      }
+      return [inn, out];
+    };
+    for (let i = 0; i < n; i += 3) {
+      const ids = [vi(i), vi(i + 1), vi(i + 2)];
+      for (let k = 0; k < 3; k++) P[k].fromBufferAttribute(pos, ids[k]).applyMatrix4(world);
+      // quick rejects: wholly outside the door box stays in the body untouched
+      const mnx = Math.min(P[0].x, P[1].x, P[2].x), mnz = Math.min(P[0].z, P[1].z, P[2].z), mxz = Math.max(P[0].z, P[1].z, P[2].z);
+      const mny = Math.min(P[0].y, P[1].y, P[2].y), mxy = Math.max(P[0].y, P[1].y, P[2].y);
+      if (mnx >= xi || mnz >= zf || mxz <= zb || mxy <= y0 || mny >= y1) { keep.push(...ids); continue; }
+      let poly = ids.map((k, j) => vert(k, P[j]));
+      for (const pl of planes) {
+        const [inn, out] = clip(poly, pl);
+        if (out.length >= 3) bodyExtra.push(out);
+        poly = inn;
+        if (poly.length < 3) break;
+      }
+      if (poly.length >= 3) doorTris.push(poly);
+    }
+    if (!doorTris.length) continue;
+    const inv = world.clone().invert();
+    // body: untouched triangles keep their indices; the clipped remainders are appended
+    const fan = (polys, emit) => { for (const pl of polys) for (let k = 1; k + 1 < pl.length; k++) { emit(pl[0]); emit(pl[k]); emit(pl[k + 1]); } };
+    const extra = []; fan(bodyExtra, (q) => extra.push(q));
+    const base = pos.count, gb = new THREE.BufferGeometry();
+    names.forEach((nm, j) => {
+      const at = g0.attributes[nm], arr = new at.array.constructor((base + extra.length) * sizes[j]);
+      arr.set(at.array.subarray(0, base * sizes[j]));
+      extra.forEach((q, e) => { const vals = nm === 'position' ? q.p.clone().applyMatrix4(inv).toArray() : q.a[j]; for (let c = 0; c < sizes[j]; c++) arr[(base + e) * sizes[j] + c] = vals[c]; });
+      gb.setAttribute(nm, new THREE.BufferAttribute(arr, sizes[j], at.normalized));
+    });
+    const all = keep.slice(); for (let e = 0; e < extra.length; e++) all.push(base + e);
+    gb.setIndex(all); gb.groups = []; o.geometry = gb;
+    // door: hinge-relative positions
+    const dv = []; fan(doorTris, (q) => dv.push(q));
+    const gd = new THREE.BufferGeometry();
+    names.forEach((nm, j) => {
+      const arr = new Float32Array(dv.length * sizes[j]);
+      dv.forEach((q, e) => { const vals = nm === 'position' ? [q.p.x - hinge.x, q.p.y - hinge.y, q.p.z - hinge.z] : q.a[j]; for (let c = 0; c < sizes[j]; c++) arr[e * sizes[j] + c] = vals[c]; });
+      gd.setAttribute(nm, new THREE.BufferAttribute(arr, sizes[j], g0.attributes[nm].normalized));
+    });
+    // normals/tangents were in the mesh's own frame: bring them to the car frame like the positions
+    const nm3 = new THREE.Matrix3().getNormalMatrix(world);
+    if (gd.attributes.normal) { const na = gd.attributes.normal; for (let e = 0; e < na.count; e++) { v.fromBufferAttribute(na, e).applyMatrix3(nm3).normalize(); na.setXYZ(e, v.x, v.y, v.z); } }
+    if (gd.attributes.tangent) gd.deleteAttribute('tangent');
+    // the door's inside face shows when it is open
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const mat = mats[0].side === THREE.DoubleSide || mats[0].transparent ? mats[0] : (mats[0].userData.doorTwin ||= Object.assign(mats[0].clone(), { side: THREE.DoubleSide }));
+    if (mat !== mats[0]) { mat.userData = { ...mats[0].userData, doorTwin: null }; mat.onBeforeCompile = mats[0].onBeforeCompile; mat.customProgramCacheKey = mats[0].customProgramCacheKey; }
+    const dm = new THREE.Mesh(gd, mat); dm.castShadow = o.castShadow; dm.receiveShadow = o.receiveShadow; dm.name = 'door_' + o.name;
+    door.add(dm); moved += doorTris.length;
+  }
+  if (!moved) return null;
+  src.add(door);
+  return door;
+}
+
 function rearPlate() {
   if (!plateMesh) {
     const material = new THREE.MeshStandardMaterial({ map: tharPlate(), roughness: .38, metalness: .19 });
@@ -179,6 +297,8 @@ export class PlayerVehicle {
     this.backAxle = back.length ? back.reduce((n, w) => n + w.pivot.position.z, 0) / back.length : -vd.L * 0.31;
     this.wheelbase = Math.max(1.1, this.frontAxle - this.backAxle);
     this.steerWheel = steeringPivot(src);
+    this.door = !this.trafficOnly && /^(hatch|sedan|suv|car)$/.test(type) ? splitDriverDoor(src, this.wheels, this.dims) : null;
+    this.doorOpen = 0; this.doorHold = 0; this.doorPulse = 0;
     // the cabin cowl was modelled up to eye height and hid the road; keep it below the windscreen base
     src.traverse((o) => {
       if (!o.isMesh || o.name !== 'int_cowl') return;
@@ -371,6 +491,13 @@ export class PlayerVehicle {
   }
 
   render(dt, night) {
+    if (this.door) {
+      // held open by a carjack, or briefly when someone gets in or out
+      if (this.doorPulse > 0) this.doorPulse -= dt;
+      const want = this.doorHold || this.doorPulse > 0 ? 1 : 0;
+      this.doorOpen += THREE.MathUtils.clamp(want - this.doorOpen, -dt * 2.6, dt * 2.2);
+      const e = this.doorOpen; this.door.rotation.y = 1.08 * e * e * (3 - 2 * e);
+    }
     const g = this.group;
     g.position.set(this.x, this.y, this.z); g.rotation.set(0, this.yaw, 0);
     const cl = (v, m) => Math.max(-m, Math.min(m, v));
