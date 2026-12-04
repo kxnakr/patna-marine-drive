@@ -1,5 +1,7 @@
 // Circle and oriented footprint tests shared by walking, driving and traffic.
-export function circleOBB(px, pz, r, o, out = {}) {
+// y (optional): the body's height; colliders with a top (ground props under a bridge deck) are skipped above it.
+export function circleOBB(px, pz, r, o, out = {}, y) {
+  if (y !== undefined && o.top !== undefined && y > o.top) return null;
   const dx = px - o.x, dz = pz - o.z;
   const u = dx * o.c - dz * o.s, w = dx * o.s + dz * o.c;
   const cu = Math.max(-o.hw, Math.min(o.hw, u)), cw = Math.max(-o.hl, Math.min(o.hl, w));

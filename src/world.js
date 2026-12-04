@@ -4,7 +4,7 @@ import * as TX from './tex.js';
 import { box, cyl, taper, paint, merge, groundQuad, strip, decal, rng, tintPatch } from './geo.js';
 import { A, VARIANTS, pbrTop } from './assets.js';
 import { addBridgeHardware, addGandhiMaidan, addKans, addPMCHRamp, insideMaidan, installThelas, countryBoat, tetherNaav } from './patna.js';
-import { buildBridges } from './bridges.js';
+import { buildBridges, bridgeDeck, obbTop, underBridge } from './bridges.js';
 
 const { ZEND, ROAD_END: RE, MEDIAN_END: ME } = C;
 const R = rng(20251204);
@@ -736,7 +736,7 @@ export function buildWorld(scene, quality = {}) {
     // keep trees out from under the flyovers, the JP Setu approach and its railway viaduct
     for (let i = spots.length - 1; i >= 0; i--) {
       const [x, z] = spots[i];
-      if ((x < -30 && Math.abs(z + ZEND) < 15) || (x > 30 && z < -ZEND + 12 && z > -ZEND - 1700) || (Math.abs(x) > 2 && Math.abs(z - C.SETU_Z) < 15)) spots.splice(i, 1);
+      if ((x < -30 && Math.abs(z + ZEND) < 15) || (x > 30 && z < -ZEND + 12 && z > -ZEND - 1700) || (Math.abs(x) > 2 && Math.abs(z - C.SETU_Z) < 15) || (x > 30 && underBridge(x, z))) spots.splice(i, 1);
     }
     // far: camera-facing impostor cards (rendered from the real tree); near: the real tree mesh
     const T = A.tree, n = spots.length;
@@ -908,15 +908,15 @@ export function buildWorld(scene, quality = {}) {
 
   // ---------- queries ----------
   // decks above the ground (JP Setu approach + truss, Atal Path flyover). Things that pass their current y ride on a deck when it is near.
-  W.deckAt = (x, z) => {
-    const zc = z + ZEND;
-    if (Math.abs(zc) < C.JP_HW && x > C.RING_OUT - 2 && x < C.JP_END + 40) return C.jpY(x);
-    if (Math.abs(zc) < C.ATAL_HW && x < -C.RING_OUT + 2 && x > C.ATAL_END - 40) return 0.02;
+  // [bridges] JP Setu, Atal Path, Gandhi Setu + Gai Ghat link decks come from bridges.js strips (y picks the level you are on)
+  W.deckAt = (x, z, y) => {
+    const b = bridgeDeck(x, z, y);
+    if (b !== null) return b;
     if (x < C.PMCH_RAMP.from && x >= C.PMCH_RAMP.end - 1 && Math.abs(z-C.pmchZ(x)) < C.PMCH_RAMP.halfWidth+.25) return C.pmchY(x);
     return null;
   };
   W.heightAt = (x, z, y) => {
-    if (y !== undefined) { const d = W.deckAt(x, z); if (d !== null && y > d - 2.5) return d; }
+    if (y !== undefined) { const d = W.deckAt(x, z, y); if (d !== null && y > d - 2.5) return d; }
     return W.groundAt(x, z);
   };
   W.groundAt = (x, z) => {
@@ -934,6 +934,9 @@ export function buildWorld(scene, quality = {}) {
     return 0;
   };
   addKans(scene, W);
+  // [bridges] colliders standing under a deck get a top so bodies up on the deck pass over them (also for ones added later)
+  { const tag = (o) => { const t = obbTop(o, W.groundAt); if (t !== undefined) o.top = t; return o; };
+    W.obbs.forEach(tag); const addOBB = W.addOBB; W.addOBB = (...a) => tag(addOBB(...a)); }
   W.near = (z) => W.grid.get(Math.floor(z / 20)) || [];
   W.setNight = (n) => W.nightSet.forEach((f) => f(n));
   W.update = (t, dt) => W.tick.forEach((f) => f(t, dt));
