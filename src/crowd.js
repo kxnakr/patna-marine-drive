@@ -295,6 +295,29 @@ export class Crowd {
     this.panic(p.x, p.z, power >= 3 ? 13 : 7, p);
     return true;
   }
+  // A driver or rider you dragged out of their vehicle: borrow someone far off-screen (same avatar
+  // when possible), put them at the door and throw them down on the road away from the vehicle.
+  eject(x, z, y, awayX, awayZ, tpl, focus) {
+    let best = null, bd = -1;
+    for (const q of this.people) {
+      if (q.mode === 'down' || q.mode === 'getup' || q.mode === 'fight' || q.mode === 'sit' || q.G || q.mate) continue;
+      const d = Math.abs(q.z - focus.z) + Math.abs(q.x - focus.x);
+      if (d < 160) continue;
+      const score = d + (q.tpl === tpl ? 1e5 : 0);
+      if (score > bd) { bd = score; best = q; }
+    }
+    if (!best) return null;
+    const p = best;
+    p.x = x; p.z = z; p.y = y; p.path.length = 0; p.act = 'idle'; p.chat = false; p.body = null; p.dive = null;
+    p.home = null; p.phone = false; p.zone = 'road';
+    p.hp = 0; p.angry = 2; p.flinch = 1; p.heavy = true;
+    p.kx = awayX * 2.4; p.kz = awayZ * 2.4;
+    // he lands on his back, facing the vehicle he was pulled from
+    p.mode = 'down'; p.downT = 0; p.fall = 0; p.fallClip = 'knock'; p.timer = rr(3.2, 5.5); p.spd = 0;
+    p.yaw = p.look = Math.atan2(-awayX, -awayZ);
+    this.panic(x, z, 9, p);
+    return p;
+  }
   panic(x, z, r, except) {
     for (const q of this.people) {
       if (q === except || q.mode === 'down' || q.mode === 'fight' || q.mode === 'dodge') continue;

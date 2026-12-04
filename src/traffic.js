@@ -673,6 +673,7 @@ export class Traffic {
       const cushion = 2.6 + Math.max(0, v.speed - leadV) * 0.58 + v.speed * 0.42;
       const safe = Math.sqrt(Math.max(0, leadV * leadV + 2 * 3.75 * (v.gap - cushion)));
       target = Math.min(target, safe);
+      if (v.jacked) target = 0;   // being dragged out of it
       const wantedAccel = THREE.MathUtils.clamp((target - v.speed) * 1.25, -6.3, TYPES[v.type].accel * 0.52);
       const jerk = v.gap < Math.max(5, v.speed * 0.49) ? 20 : 5.5;
       const a0 = v.accel || 0;

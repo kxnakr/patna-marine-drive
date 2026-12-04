@@ -315,6 +315,36 @@ function nearestEnterable() {
   for (const v of traffic.near(walker.x, walker.z, 9)) check('ai', v);
   return best;
 }
+// Taking a vehicle from someone: face the driver's door, grab and yank, and they hit the road.
+let jack = null;
+const JACK_GRAB = 0.32, JACK_TIME = 0.9;
+function startJack(t) {
+  const v = t.v, o = vehicleBox(v);
+  // driver's door is on the right in India (vehicle -x side); bikes: whichever side you stand on
+  const lx = (walker.x - v.x) * o.c - (walker.z - v.z) * o.s;
+  const side = v.type === 'bike' ? Math.sign(lx) || -1 : -1;
+  const seat = v.seats?.[0], fore = seat ? seat.z : 0;
+  const off = side * (o.hw + 0.45);
+  const dx = v.x + off * o.c + fore * o.s, dz = v.z - off * o.s + fore * o.c;
+  walker.yaw = Math.atan2(v.x - walker.x, v.z - walker.z);
+  v.speed = 0; v.jacked = true;
+  jack = { t: 0, target: t, door: { x: dx, z: dz }, out: { x: side * o.c, z: -side * o.s }, who: seat ? seat.who : [0, 1, 3, 5, 6][(Math.random() * 5) | 0], thrown: false };
+  walker.av.punch(1);
+}
+function updateJack(dt) {
+  const j = jack, v = j.target.v;
+  j.t += dt; v.speed = 0;
+  // step in to the door while the arm goes out
+  const dx = j.door.x - j.out.x * 0.55 - walker.x, dz = j.door.z - j.out.z * 0.55 - walker.z, d = Math.hypot(dx, dz);
+  if (d > 0.05) { const s = Math.min(d, dt * 2.4) / d; walker.x += dx * s; walker.z += dz * s; walker._px = walker.x; walker._pz = walker.z; }
+  walker.yaw = Math.atan2(v.x - walker.x, v.z - walker.z);
+  if (!j.thrown && j.t >= JACK_GRAB) {
+    j.thrown = true;
+    crowd.eject(j.door.x + j.out.x * 0.5, j.door.z + j.out.z * 0.5, world.heightAt(j.door.x, j.door.z, v.y), j.out.x, j.out.z, j.who, walker);
+    if (v.type === 'bike') hud.toast('Rider dragged off!');
+  }
+  if (j.t >= JACK_TIME) { jack = null; v.jacked = false; enter(j.target); }
+}
 function enter(t) {
   if (t.kind === 'own') { car = t.v; }
   else {
@@ -419,7 +449,7 @@ function step(dt) {
   punchCd -= dt;
   if (once.has('KeyF') && started) {
     if (mode === 'car') { if (car.speed < 6) exitCar(); else hud.toast('Slow down to get out'); }
-    else { const tgt = nearestEnterable(); if (tgt) enter(tgt); }
+    else if (!jack) { const tgt = nearestEnterable(); if (tgt) (tgt.kind === 'ai' ? startJack(tgt) : enter(tgt)); }
   }
   once.clear();
 
@@ -436,7 +466,8 @@ function step(dt) {
   for (const p of parked) p.update(dt, inputCache, world, traffic, parked, traffic.night);
   if (car.impact > 3) sound.crash(car.impact);
   if (mode === 'foot') {
-    walker.update(dt, inputCache, camS.yaw + camS.uYaw, world, traffic, solidCars, crowd.nearby(walker.x, walker.z, walker.y, 1.6));
+    if (jack) { inputCache.mx = inputCache.mz = 0; inputCache.run = inputCache.jump = false; updateJack(dt); }
+    if (mode === 'foot') walker.update(dt, inputCache, camS.yaw + camS.uYaw, world, traffic, solidCars, crowd.nearby(walker.x, walker.z, walker.y, 1.6));
     if (punchAt > 0) {
       punchAt -= dt;
       if (punchAt <= 0) {
