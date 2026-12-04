@@ -7,6 +7,7 @@ import { Traffic } from './traffic.js';
 import { Crowd } from './crowd.js';
 import { LifeFX } from './fx.js';
 import { PlayerVehicle, Walker, bounds } from './player.js';
+import { CarReflections } from './car-reflections.js';
 import { circleOBB, sameLevel, vehicleBox, separatePedestrian } from './collision.js';
 import { TYPES } from './vehicles.js';
 import { PUNCH_CONTACT, PUNCH_LENGTH } from './people.js';
@@ -132,6 +133,7 @@ applyNight(night);
 // ---------- player ----------
 const parked = [];   // vehicles the player owns (driven one included)
 const startVar = A.veh[Q.get('car')] ? Q.get('car') : 'ScorpioS11';
+const carProbe = !quality.high || Q.get('probe') === '0' ? null : new CarReflections(renderer, quality.ultra ? 256 : 128);
 let car = new PlayerVehicle(scene, Object.keys(VARIANTS).find((k) => VARIANTS[k].includes(startVar)) || 'suv', startVar, { detailed: !quality.low });
 const defaultZ = Q.get('cam') === 'drone' ? -1374 : -892;
 const requestedZ = Q.has('z') ? Number(Q.get('z')) : defaultZ;
@@ -492,6 +494,7 @@ function step(dt) {
   }
   if (sound.on) sound.ambience(focus, camS.yaw + camS.uYaw, mode === 'car', world.vendorSteam || [],
     traffic.near(focus.x,focus.z,95));
+  if (carProbe) { carProbe.attach(car); carProbe.update(scene); }
   if (t >= shadowAt) {
     renderer.shadowMap.needsUpdate = true;
     shadowAt = t + (quality.low ? 1/30 : 1/60) - .001;

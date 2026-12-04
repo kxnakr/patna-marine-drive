@@ -273,9 +273,10 @@ function polishCar(node, hi = false) {
       if (!swap.has(m)) {
         const p = new THREE.MeshPhysicalMaterial({
           userData: { paint: true }, name: m.name, color: m.color, map: m.map,
-          normalMap: m.normalMap, roughness: thar ? .33 : THREE.MathUtils.clamp(m.roughness, .25, .36),
-          roughnessMap: m.roughnessMap, metalness: .32, clearcoat: .93,
-          clearcoatRoughness: .16, envMapIntensity: 1.12, side: m.side,
+          normalMap: m.normalMap, roughness: thar ? .38 : THREE.MathUtils.clamp(m.roughness, .3, .42),
+          // automotive paint: a dielectric base coat (light metallic flake) under a full, glass-smooth clear coat
+          roughnessMap: m.roughnessMap, metalness: .12, clearcoat: 1,
+          clearcoatRoughness: .045, specularIntensity: .5, envMapIntensity: 1, side: m.side,
         });
         if (thar && m.map) p.color.setRGB(.63, .73, .77);
         swap.set(m, p);

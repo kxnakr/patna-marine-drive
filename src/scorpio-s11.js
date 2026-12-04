@@ -88,7 +88,7 @@ export function finishScorpioS11(node, partName) {
     if (name === 'Body_d2') swap(o, 'paint', (m) => new THREE.MeshPhysicalMaterial({
       // solid Z-black under a sharp clear-coat (toned down: the sky probe would wash black out to grey)
       name: 'z_black', userData: { paint: true }, color: Z_BLACK, roughness: 0.22, metalness: 0,
-      specularIntensity: 0.35, clearcoat: 0.5, clearcoatRoughness: 0.03, side: m.side }));
+      specularIntensity: 0.4, clearcoat: 1, clearcoatRoughness: 0.03, side: m.side }));
     else if (name === 'black_int') swap(o, 'trim', () => new THREE.MeshStandardMaterial({
       name: 'black_trim', color: 0x0c0d0e, roughness: 0.55, metalness: 0.05 }));
     else if (/^Mat_landstal_01[23]$/.test(name)) swap(o, 'chrome', () => new THREE.MeshStandardMaterial({
