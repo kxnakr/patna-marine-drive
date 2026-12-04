@@ -11,6 +11,7 @@ const cupGeo = new THREE.CylinderGeometry(.033,.024,.071,12,1,true).translate(0,
 const cupMat = new THREE.MeshStandardMaterial({ color:0x9f6242, roughness:.9,side:THREE.DoubleSide });
 const current = new THREE.Vector3(), target = new THREE.Vector3(), pole = new THREE.Vector3();
 const q = new THREE.Quaternion(), pq = new THREE.Quaternion();
+const want = new THREE.Vector3(), fwdV = new THREE.Vector3(), leftV = new THREE.Vector3();
 const EASE = (v) => THREE.MathUtils.smoothstep(v, 0, 1);
 export const PUNCH_CONTACT = 0.195;
 export const PUNCH_LENGTH = 0.49;
@@ -41,7 +42,7 @@ export class Avatar {
       thigh: this.bones[side + 'UpLeg'], shin: this.bones[side + 'Leg'], ankle: this.bones[side + 'Foot'],
       lock: new THREE.Vector3(), planted: false, weight: 0,
     }));
-    this.pt = 0; this.pside = 1; this.phase = 0;
+    this.pt = 0; this.pside = 1; this.phase = 0; this.fw = 0; this.lunge = 0; this.tempo = 1; this.seed = Math.random() * 6.28;
   }
   punch(side = 1) {
     if (this.pt > 0) return false;
@@ -49,6 +50,8 @@ export class Avatar {
     // mix the strikes like a real street fight: jabs from the lead hand, crosses and wild hooks from the rear
     const c = this.tpl.combat;
     this.strike = side > 0 ? (c.hook && Math.random() < 0.4 ? c.hook : c.cross) : c.jab;
+    // power shots carry the body (and the lead foot) further in than a jab
+    this.reachFwd = this.strike === c.jab ? 0.09 : this.strike === c.hook ? 0.14 : 0.18;
     return true;
   }
 
@@ -62,27 +65,45 @@ export class Avatar {
     }
   }
 
-  upperBody(fighting, flinch) {
-    const t = this.pt, strike = this.strike;
+  // Whole-body offsets in the avatar's own frame, applied before the legs are solved so the feet stay put:
+  // the lunge into a strike, the guard's bounce and weave, the knock-back of a hit.
+  bodyMotion(stance, flinch) {
+    const s = this.root.scale.x, t = this.pt, fw = this.fw;
+    let fwd = 0, up = 0, twist = 0;
+    this.lunge = t > 0 && this.strike ? Math.sin(Math.PI * Math.min(1, t / PUNCH_LENGTH)) * this.reachFwd : 0;
+    fwd += this.lunge;
+    if (fw > 0.01) {
+      const g = this.gt * this.tempo;
+      // weight rocks between the feet, shoulders weave; knees sink into the stance
+      fwd += (Math.sin(g * 2.3) * 0.022 + Math.sin(g * 0.9 + this.seed) * 0.018) * fw;
+      up += (-0.05 + Math.abs(Math.sin(g * 4.4)) * 0.018) * stance;
+      twist += (Math.sin(g * 1.7 + this.seed) * 0.05 - 0.12) * fw;   // bladed: lead shoulder toward the opponent
+    }
+    if (flinch > 0.02) {
+      const k = Math.sin(Math.PI * flinch);
+      fwd -= k * (this.heavy ? 0.24 : 0.13);
+      twist += k * (this.flinchTwist || 0);
+    }
+    if (fwd || up || twist) this.shiftRoot(fwd * s, up * s, twist);
+  }
+
+  upperBody(flinch) {
+    const t = this.pt, strike = this.strike, fw = this.fw;
+    if (fw > 0.01) {
+      // a live guard: hands breathe in and out of the jab's chamber; the torso stays mostly upright
+      const g = this.gt * this.tempo, jab = this.tpl.combat.jab;
+      this.blendUpper(jab, jab.contact * (0.3 + 0.08 * (0.5 + 0.5 * Math.sin(g * 4.6))), 0.9 * fw, 0.3);
+    }
     if (t > 0 && strike) {
       const time = t <= PUNCH_CONTACT ? strike.contact * t / PUNCH_CONTACT
         : THREE.MathUtils.lerp(strike.contact, strike.duration, (t - PUNCH_CONTACT) / (PUNCH_LENGTH - PUNCH_CONTACT));
-      this.blendUpper(strike, time, EASE(t / 0.1) * (1 - EASE((t - 0.34) / (PUNCH_LENGTH - 0.34))));
-      // step into the blow: the whole body lunges forward and settles back
-      this.shiftRoot(Math.sin(Math.PI * Math.min(1, t / PUNCH_LENGTH)) * 0.13, 0);
-    } else if (fighting) {
-      // a live guard, not a frozen frame: hands breathe in and out of the jab's chamber,
-      // the body bounces on the balls of the feet and weaves side to side
-      const g = this.gt, jab = this.tpl.combat.jab;
-      // arms come up into the chamber; the torso stays mostly upright (the clip's lean made fighters look hunched)
-      this.blendUpper(jab, jab.contact * (0.3 + 0.08 * (0.5 + 0.5 * Math.sin(g * 4.6))), 0.9, 0.3);
-      this.shiftRoot(Math.sin(g * 2.3) * 0.03, Math.abs(Math.sin(g * 4.6)) * 0.025, Math.sin(g * 1.7) * 0.06);
+      // laid over the guard, so the hand leaves from and returns to the chamber instead of popping
+      this.blendUpper(strike, time, EASE(t / 0.09) * (1 - EASE((t - 0.3) / (PUNCH_LENGTH - 0.3))), 0.55);
     }
     if (flinch > 0.02) {
       const hit = this.flinchClip || this.tpl.combat.recoil;
-      this.blendUpper(hit, (1 - flinch) * hit.duration, Math.sin(Math.PI * flinch));
-      this.shiftRoot(-Math.sin(Math.PI * flinch) * 0.16, 0);   // knocked back half a step
-    } else this.flinchClip = null;
+      this.blendUpper(hit, (1 - flinch) * hit.duration, Math.sin(Math.PI * Math.min(1, flinch * 1.15)), this.heavy ? 1 : 0.7);
+    } else { this.flinchClip = null; this.heavy = false; }
     this.root.updateMatrixWorld(true);
   }
 
@@ -93,22 +114,24 @@ export class Avatar {
     if (twist) r.rotation.y += twist;
   }
 
-  // Knocked down / getting up: full-body mocap (fall, then lay-to-idle) instead of tipping the body over like a plank.
+  // Full-body one-shot mocap (knock-back, fall, get-up, dive): the crowd owns the clock.
   downPose(clip, t, dt) {
     const c = this.tpl.clips[clip];
     const a = this.act[clip] ||= this.mixer.clipAction(c).setLoop(THREE.LoopOnce, 1);
+    a.clampWhenFinished = true;
     if (this.cur !== clip) { a.reset().play(); this.cur = clip; }
-    const k = 1 - Math.exp(-dt * 16);
+    const k = 1 - Math.exp(-dt * 14);
     for (const [name, action] of Object.entries(this.act)) {
       const w = THREE.MathUtils.lerp(this.w[name] || 0, name === clip ? 1 : 0, k);
       this.w[name] = w < 0.003 ? 0 : w;
       action.enabled = this.w[name] > 0; action.setEffectiveWeight(this.w[name]);
       if (action.enabled) action.paused = true;
     }
-    a.time = Math.min(t, c.duration - 1e-3);
+    // the UAL one-shots snap back to their first pose on the very last key
+    a.time = Math.min(t, c.duration * 0.97);
     this.mixer.update(0);
-    this.pt = 0;
-    for (const f of this.feet) { f.weight = 0; f.planted = false; }
+    this.pt = 0; this.fw = 0;
+    for (const f of this.feet) { f.weight = 0; f.planted = false; f.ok = false; }
   }
 
   streetAction(kind, time) {
@@ -166,6 +189,43 @@ export class Avatar {
     });
   }
 
+  // Boxer's footwork: each foot stays nailed to the ground until the body has drifted too far from it, then
+  // takes a quick lifted step to where the stance wants it. Circling, stepping in and backing off all come out
+  // of this, with no foot sliding. The lead (left) foot is ahead, the rear foot back and out.
+  fightFeet(dt, w) {
+    // a saree or kurta hem would tear between wide-set feet: those wearers keep a narrower stance
+    const s = this.root.scale.x * (/saree|kurta/.test(this.tpl.name) ? 0.55 : 1), yaw = this.yaw0;
+    fwdV.set(Math.sin(yaw), 0, Math.cos(yaw)); leftV.set(Math.cos(yaw), 0, -Math.sin(yaw));
+    this.feet.forEach((f, i) => {
+      if (!f.ankle || !f.shin || !f.thigh) return;
+      const lead = i === 0;
+      want.copy(f.anim)
+        .addScaledVector(fwdV, (lead ? 0.15 + this.lunge * 0.9 : -0.15) * s)
+        .addScaledVector(leftV, (lead ? 0.03 : -0.06) * s);
+      if (!f.ok) { (f.fp ||= new THREE.Vector3()).copy(want); f.from ||= new THREE.Vector3(); f.st = -1; f.ok = true; }
+      const other = this.feet[1 - i];
+      if (f.st < 0 && !(other.st >= 0)) {
+        const dx = want.x - f.fp.x, dz = want.z - f.fp.z;
+        if (dx * dx + dz * dz > (0.1 * s) ** 2) { f.st = 0; f.from.copy(f.fp); }
+      }
+      let lift = 0;
+      if (f.st >= 0) {
+        f.st = Math.min(1, f.st + dt / 0.16);
+        f.fp.lerpVectors(f.from, want, EASE(f.st));
+        lift = Math.sin(Math.PI * f.st) * 0.055 * s;
+        if (f.st >= 1) f.st = -1;
+      } else f.fp.y = want.y;
+      f.ankle.getWorldPosition(current);
+      target.set(f.fp.x, f.fp.y + lift, f.fp.z).sub(current).multiplyScalar(w).add(current);
+      pole.set(0, 0.25, 1).applyAxisAngle(Y, this.root.rotation.y + (lead ? 0.15 : -0.5));
+      f.ankle.getWorldQuaternion(f.rotation ||= new THREE.Quaternion());
+      reach(f.thigh, f.shin, f.ankle, target, pole);
+      f.ankle.parent.getWorldQuaternion(pq);
+      f.ankle.quaternion.copy(pq.invert().multiply(f.rotation));
+      f.ankle.updateMatrixWorld(true);
+    });
+  }
+
   shadow(on) {
     if (this._sh === on) return;
     this._sh = on;
@@ -173,15 +233,21 @@ export class Avatar {
   }
 
   move(speed, dt, act = 'idle', gait = 'walk', head = 0, motion = {}) {
-    const { groundAt, fighting = false, flinch = 0, lockFeet = true } = motion;
-    this.gt = (this.gt || 0) + dt;
+    const { groundAt, fighting = false, flinch = 0, lockFeet = true, idle = 'idle', tempo = 1 } = motion;
+    this.gt = (this.gt || 0) + dt; this.tempo = tempo;
     if (motion.down && this.tpl.clips[motion.down[0]]) { this.downPose(motion.down[0], motion.down[1], dt); return; }
-    if (flinch > 0.9 && !this.flinchClip) this.flinchClip = Math.random() < 0.5 && this.tpl.combat.hitHead || this.tpl.combat.recoil;
+    this.fw = THREE.MathUtils.lerp(this.fw || 0, fighting ? 1 : 0, 1 - Math.exp(-dt * 6));
+    if (this.fw < 0.004) this.fw = 0;
+    if (flinch > 0.9 && !this.flinchClip) {
+      this.flinchClip = Math.random() < 0.5 && this.tpl.combat.hitHead || this.tpl.combat.recoil;
+      this.heavy = !!motion.heavy; this.flinchTwist = (Math.random() - 0.5) * (this.heavy ? 0.7 : 0.35);
+    }
     const running = gaitFor(this.tpl, speed, gait);
-    const want = speed > 0.095 ? running : this.tpl.clips[act] && !this.tpl.combat[act] ? act : 'idle';
+    const still = act === 'idle' && this.tpl.clips[idle] ? idle : act;
+    const want = speed > 0.095 ? running : this.tpl.clips[still] && !this.tpl.combat[still] ? still : 'idle';
     if (motion.phase === undefined) advanceGait(this, this.tpl, speed * dt, speed, gait, this.root.scale.x);
     const phase = motion.phase ?? this.phase;
-    const k = this.cur == null ? 1 : 1 - Math.exp(-dt * (want.startsWith('sit') || this.cur?.startsWith('sit') ? 5 : 13));
+    const k = this.cur == null ? 1 : 1 - Math.exp(-dt * (want.startsWith('sit') || this.cur?.startsWith('sit') ? 5 : 9));
     if (want !== this.cur) {
       const a = this.act[want] ||= this.mixer.clipAction(this.tpl.clips[want]).play();
       if ((this.w[want] || 0) < 0.02 && !this.tpl.gaits[want]) a.time = Math.random() * a.getClip().duration;
@@ -196,6 +262,10 @@ export class Avatar {
       if (motion && action.enabled) {
         action.paused = true;
         action.time = ((phase + motion.offset) % 1) * action.getClip().duration;
+      } else if (action.enabled) {
+        // one-shots (falls, get-ups) stay frozen on their last pose while they fade out; loops run at this person's tempo
+        action.paused = action.loop === THREE.LoopOnce;
+        action.timeScale = tempo;
       }
     }
     this.mixer.update(dt);
@@ -211,12 +281,25 @@ export class Avatar {
         b.quaternion.copy(pq.invert().multiply(q)); b.updateMatrixWorld(true);
       }
     }
-    if (lockFeet) this.plantFeet(want, phase, dt, groundAt);
+    // stance legs only while (nearly) standing: an approaching fighter runs normally
+    const stance = this.fw * (1 - THREE.MathUtils.smoothstep(speed, 0.45, 1.3));
+    if (stance > 0.01) {
+      this.root.updateMatrixWorld(true);
+      for (const f of this.feet) f.ankle?.getWorldPosition(f.anim ||= new THREE.Vector3());
+    }
+    this.yaw0 = this.root.rotation.y;
+    this.bodyMotion(stance, flinch);
+    this.root.updateMatrixWorld(true);
+    if (stance > 0.01) this.fightFeet(dt, stance);
+    else {
+      for (const f of this.feet) f.ok = false;
+      if (lockFeet) this.plantFeet(want, phase, dt, groundAt);
+    }
     if (this.pt > 0) {
       this.pt += dt;
       if (this.pt >= PUNCH_LENGTH) this.pt = 0;
     }
-    if (this.pt > 0 || fighting || flinch > 0.02) this.upperBody(fighting, flinch);
+    if (this.pt > 0 || this.fw > 0.01 || flinch > 0.02) this.upperBody(flinch);
   }
 }
 
@@ -258,22 +341,24 @@ export class AvatarPool {
           a = new Avatar(A.people[p.tpl]); this.scene.add(a.root); this.count++;
         }
         p.av = a; a.root.visible = true; this.active.add(p);
-        a.pt = 0; a.strike = null; a.hy = 0; a.cur = null;
+        a.pt = 0; a.strike = null; a.hy = 0; a.cur = null; a.fw = 0;
         for (const f of a.feet) { f.weight = 0; f.planted = false; }
       }
       const a = p.av, r = a.root, f = p.fall || 0, mocapFall = Boolean(a.tpl.clips.fall);
-      const down = !mocapFall || !f ? null : p.mode === 'getup' ? ['getup', p.upT || 0] : ['fall', p.downT || 0];
+      // full-body one-shots: a dive out of a car's way, or knocked down (punch / car) and getting back up
+      const down = p.body && a.tpl.clips[p.body[0]] ? p.body : !mocapFall || !f ? null : p.mode === 'getup' ? ['getup', p.upT || 0] : [p.fallClip || 'fall', p.downT || 0];
       r.position.set(p.x, p.y + (mocapFall ? 0 : f * 0.12), p.z);
       r.rotation.set(mocapFall ? 0 : -f * Math.PI / 2 * 0.96, p.yaw, 0, 'YXZ'); r.scale.setScalar(p.s);
       const d2 = (p.x - fx) ** 2 + (p.z - fz) ** 2;
       a.shadow(d2 < 19 ** 2);
       if (p.doPunch) { a.punch(p.doPunch); p.doPunch = 0; }
       p.poseTime = (p.poseTime || 0) + dt;
-      if (d2 > 25 ** 2 && p.poseTime < 1/30 && !a.pt && !p.flinch && !f && a.cur) continue;
+      if (d2 > 25 ** 2 && p.poseTime < 1/30 && !a.pt && !p.flinch && !f && !p.body && a.cur) continue;
       const poseTime = p.poseTime; p.poseTime = 0;
       a.move(f > 0 ? 0 : p.animSpeed || 0, poseTime, f > 0 ? 'idle' : p.act || 'idle', p.gait, p.head, {
         phase: p.phase ?? p.ph, groundAt: f === 0 ? groundAt : null,
         lockFeet: d2 < 34 ** 2 && !down, fighting: p.mode === 'fight', flinch: p.flinch, down,
+        idle: p.idle, tempo: p.tempo, heavy: p.heavy,
       });
     }
   }

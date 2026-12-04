@@ -18,7 +18,7 @@ async function templates() {
   const EXTRA = { walk2: ['walk2'], talk: ['talk_hard'], phone: ['phone_call', 20], pace: ['phone_pace', 20], sitC: ['sit_chair'], sitG: ['sit_ground'], sitL: ['sit_laugh'] };
 
   // Quaternius Universal Animation Library (CC0): idle variety, rail lean, eating, squat, seated talk
-  const UAL = { ual1: { crouch: 'Crouch_Idle_Loop', talkI: 'Idle_Talking_Loop', sitI: 'Sitting_Idle_Loop', sitT: 'Sitting_Talking_Loop', walkF: 'Walk_Formal_Loop', jab: 'Punch_Jab', cross: 'Punch_Cross', recoil: 'Hit_Chest', hitHead: 'Hit_Head', fall: 'Death01' },
+  const UAL = { ual1: { crouch: 'Crouch_Idle_Loop', talkI: 'Idle_Talking_Loop', sitI: 'Sitting_Idle_Loop', sitT: 'Sitting_Talking_Loop', walkF: 'Walk_Formal_Loop', jab: 'Punch_Jab', cross: 'Punch_Cross', recoil: 'Hit_Chest', hitHead: 'Hit_Head', fall: 'Death01', idle2: 'Idle_Loop', roll: 'Roll', hop: 'Jump_Start', land: 'Jump_Land' },
     ual2: { eat: 'Consume', fold: 'Idle_FoldArms_Loop', no: 'Idle_No_Loop', railC: 'Idle_Rail_Call', rail: 'Idle_Rail_Loop', phoneI: 'Idle_TalkingPhone_Loop', carry: 'Walk_Carry_Loop', yes: 'Yes', hook: 'Melee_Hook', knock: 'Hit_Knockback', getup: 'LayToIdle' } };
   const [xb, list, extra, ual] = await Promise.all([
     loader.loadAsync(ROOT + 'assets/models/Xbot.glb'),

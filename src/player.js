@@ -386,9 +386,13 @@ export class Walker {
     const actualSpeed = distance / Math.max(dt, 0.001);
     if (distance > 0) advanceGait(this, this.av.tpl, distance, actualSpeed, 'walk');
     this.group.position.set(this.x, this.y, this.z); this.group.rotation.y = this.yaw;
-    this.flinch = Math.max(0, (this.flinch || 0) - dt * 4.5);
+    // a blow snaps the guard up and keeps it there for a few seconds, like a real person would
+    if ((this.flinch || 0) > (this._fl || 0) + 0.5) { this.alert = 3; this.heavyHit = Math.random() < 0.3; }
+    this.alert = Math.max(0, (this.alert || 0) - dt);
+    this.flinch = Math.max(0, (this.flinch || 0) - dt * 3.6); this._fl = this.flinch;
     this.av.move(this.ground ? actualSpeed : Math.max(actualSpeed, this.speed * 0.57), dt, 'idle', 'walk', 0, {
-      phase: this.phase, groundAt: this.ground ? world.heightAt : null, fighting: inp.guarding, flinch: this.flinch,
+      phase: this.phase, groundAt: this.ground ? world.heightAt : null, fighting: inp.guarding || this.alert > 0,
+      flinch: this.flinch, heavy: this.heavyHit,
     });
   }
 }
