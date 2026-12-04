@@ -21,8 +21,8 @@ import { circleOBB, vehicleBox, boxesOverlap, sameLevel, separatePedestrian } fr
 import { occupants, seatedPerson } from './assets.js';
 
 // World bounds for anything on the ground. Returns push or null.
-export function bounds(x, z, r, world, foot, prevX) {
-  if (world.bounds) return world.bounds(x, z, r, foot, prevX);   // real-scale map (src/realmap)
+export function bounds(x, z, r, world, foot, prevX, y) {
+  if (world.bounds) return world.bounds(x, z, r, foot, prevX, y);   // real-scale map (src/realmap)
   let nx = x, nz = z;
   const az = Math.abs(z), sz = Math.sign(z) || 1;
   const ghat = C.GHATS.find((g) => Math.abs(z - g.z) < g.len / 2 - r);
@@ -277,7 +277,7 @@ export class PlayerVehicle {
         const p = circleOBB(cx, cz, rad, o, tmp);
         if (p) { apply(p, off); cx += p.x; cz += p.z; }
       }
-      const b = bounds(cx, cz, rad, world, false);
+      const b = bounds(cx, cz, rad, world, false, undefined, this.y);
       if (b) apply(b, off);
     }
     const a = vehicleBox(this), b = {};
@@ -356,7 +356,7 @@ export class Walker {
       const p = circleOBB(this.x, this.z, this.r, o, tmp);
       if (p) { this.x += p.x; this.z += p.z; }
     }
-    const b = bounds(this.x, this.z, this.r, world, true, this._px);
+    const b = bounds(this.x, this.z, this.r, world, true, this._px, this.y);
     if (b) { this.x += b.x; this.z += b.z; }
     for (const q of pedestrians) {
       const dx = this.x - q.x, dz = this.z - q.z, dist = Math.hypot(dx, dz);
@@ -368,7 +368,7 @@ export class Walker {
     const touching = [...traffic.near(this.x, this.z, 10), ...vehicles];
     if (separatePedestrian(this, touching, this.r)) {
       this.speed *= 0.28;
-      const retreat = bounds(this.x, this.z, this.r, world, true, beforeX);
+      const retreat = bounds(this.x, this.z, this.r, world, true, beforeX, this.y);
       if (retreat || world.near(this.z).some((wall) => circleOBB(this.x, this.z, this.r, wall, tmp))) {
         const prior = { x: beforeX, y: this.y, z: beforeZ, yaw: this.yaw };
         if (!separatePedestrian(prior, touching, this.r)) { this.x = beforeX; this.z = beforeZ; }

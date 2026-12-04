@@ -142,7 +142,8 @@ export function infill({ buildings, streets, land, road, R, citySide, maxDist = 
     let cx = 0, cz = 0; for (const p of pts) { cx += p[0]; cz += p[1]; } cx /= 4; cz /= 4;
     if (blocked(cx, cz)) return false;
     occ.markPoly(pts);
-    const r = R(), storeys = type === 3 ? 2 + Math.floor(r * 3) : 2 + Math.floor(r * 3.4);
+    // Patna mix: mostly 2-4 storeys, some single-storey, a few 5-storey blocks
+    const r = R(), storeys = r < 0.1 ? 1 : r < 0.4 ? 2 : r < 0.72 ? 3 : r < 0.92 ? 4 : 5;
     out.push({ pts, h: storeys * STOREY + 0.9, type, osm: false });
     return true;
   };
@@ -158,12 +159,12 @@ export function infill({ buildings, streets, land, road, R, citySide, maxDist = 
       for (const side of [1, -1]) {
         let t = 3 + R() * 3;
         while (t < L - 4) {
-          const w = 6 + R() * 6, d = 9 + R() * 7;
+          const w = 5 + R() * 5, d = 10 + R() * 8;
           const px = ax + ux * (t + w / 2) + (-uz) * off * side, pz = az + uz * (t + w / 2) + ux * off * side;
           // rect grows along its left normal; for the right side flip the direction
           const pts = side > 0 ? rect(px, pz, ux, uz, w, d) : rect(px, pz, -ux, -uz, w, d);
           tryPlace(pts, s.cls <= 2 && R() < 0.55 ? 3 : 1);
-          t += w + (R() < 0.2 ? 3 + R() * 5 : 0.4);
+          t += w + (R() < 0.12 ? 2 + R() * 5 : 0.15);
         }
       }
     }
@@ -174,7 +175,7 @@ export function infill({ buildings, streets, land, road, R, citySide, maxDist = 
     const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1];
     sg.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz]);
   }
-  const zs = road.zRange, step = 15;
+  const zs = road.zRange, step = 13;
   for (let z = zs[0]; z < zs[1]; z += step) for (let x = road.xRange[0]; x < road.xRange[1]; x += step) {
     const jx = x + (R() - 0.5) * 6, jz = z + (R() - 0.5) * 6;
     const q = road.query(jx, jz, maxDist); if (!q || q.d < 44) continue;
@@ -190,7 +191,7 @@ export function infill({ buildings, streets, land, road, R, citySide, maxDist = 
     if (!best || bd > 90) continue;      // no street nearby: leave it open (fields, maidans, campuses)
     const L = Math.hypot(best[0], best[1]); if (L < 0.5) continue;
     const ux = best[0] / L, uz = best[1] / L;
-    const w = 8 + R() * 5, d = 9 + R() * 5;
+    const w = 7 + R() * 5, d = 9 + R() * 6;
     tryPlace(rect(jx - (-uz) * d / 2, jz - ux * d / 2, ux, uz, w, d), 1);
   }
   return out;

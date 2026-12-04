@@ -14,6 +14,7 @@ import { decodeBuildings, decodeStreets, buildStreets, infill, buildBuildings, b
 import { Terrain, landTexture, buildWater, buildGhats, ghatHeight } from './terrain.js';
 import { buildLanePaths } from './lanes.js';
 import { buildTrees } from './trees.js';
+import { decodeLinks, LinkIndex, buildLinks } from './links.js';
 
 const MEDIAN_MAX = 14;
 
@@ -108,6 +109,17 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   for (const m of signMeshes) { add(m); onNight((n) => { m.material.emissiveIntensity = n * 0.55; }); }
   Object.assign(stats, { osmBuildings: osmB.length, infill: fill.length, poiShops: extra.length, signs: signs.length, tanks: tanks.length, streets: streets.length, ghats: ghatZones.length });
 
+  // ---------- junction ramps ----------
+  const links = decodeLinks(osm.road.links || [], (x, z) => terrain.at(x, z));
+  const linkIndex = new LinkIndex(links);
+  const linkT = new Tiles(500);
+  buildLinks(links, linkT, (x, z) => terrain.at(x, z));
+  const linkMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.asphalt, 5, { k: 0.8, nor: 0.4 });
+  for (const m of linkT.meshes({ link: linkMat, conc: concMat }, { shadow: { conc: true } })) { add(m); stream.add(m, 2400); }
+  stats.ramps = links.length;
+  const sGridQ = new SpatialGrid(50);
+  for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; sGridQ.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz, s.cls]); }
+
   // ---------- trees (parks, maidans, along streets, roadside) ----------
   const trees = buildTrees({ land, streets, index, citySide, occupiedBy: allB, R, quality });
   if (trees) { add(trees.mesh); stats.trees = trees.count; }
@@ -131,8 +143,9 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
           const ux = (bx - ax) / Lg, uz = (bz - az) / Lg, w = hw * 0.55;
           for (const side of [1, -1]) {
             const cx = px + nx / hw * w * side, cz = pz + nz / hw * w * side;
-            B.quad([cx - ux, g - 3, cz - uz], [cx + ux, g - 3, cz + uz], [cx + ux, y - 2.2, cz + uz], [cx - ux, y - 2.2, cz - uz], [nx, 0, nz], null, dark);
-            B.quad([cx - ux, g - 3, cz - uz], [cx + ux, g - 3, cz + uz], [cx + ux, y - 2.2, cz + uz], [cx - ux, y - 2.2, cz - uz], [-nx, 0, -nz], null, dark);
+            const ax_ = nx / hw * 0.7, az_ = nz / hw * 0.7;   // 1.4 m square column
+            for (const [ox, oz, wx, wz] of [[ax_, az_, ux * 0.7, uz * 0.7], [-ax_, -az_, ux * 0.7, uz * 0.7], [ux * 0.7, uz * 0.7, ax_, az_], [-ux * 0.7, -uz * 0.7, ax_, az_]])
+              B.quad([cx + ox - wx, g - 3, cz + oz - wz], [cx + ox + wx, g - 3, cz + oz + wz], [cx + ox + wx, y - 2.2, cz + oz + wz], [cx + ox - wx, y - 2.2, cz + oz - wz], [ox, 0, oz], null, dark);
           }
         }
       }
@@ -141,7 +154,9 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   }
 
   // ---------- queries ----------
-  const q = {};
+  // Two levels: the deck (Ganga Path, pads, ramps) around y = 0 and the city ground around y = -10.
+  // Ramps (OSM motorway_link) connect them at the real junctions.
+  const q = {}, lq = {};
   const onPad = (x, z, pad = 0) => pads.find((p) => Math.hypot(x - p.x, z - p.z) < p.r + pad);
   W.deckAt = (x, z) => {
     const r = index.query(x, z, 30, -1, q);
@@ -164,16 +179,38 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     return terrain.at(x, z);
   };
   W.heightAt = (x, z, y) => {
-    if (y !== undefined) { const d = W.deckAt(x, z); if (d !== null && y > d - 2.5) return d; }
+    if (y !== undefined) {
+      const l = linkIndex.query(x, z, y, lq); if (l && l.d < l.hw + 0.4) return l.y;
+      const d = W.deckAt(x, z); if (d !== null && y > d - 2.5) return d;
+    }
     return W.groundAt(x, z);
   };
-  // Keep things on the road corridor (own carriageway for vehicles, median allowed on foot) or a pad.
+  // buildings are solid at street level
+  const bColl = new SpatialGrid(40);
+  for (const b of allB) { let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const [x, z] of b.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); } bColl.addBox(x0, z0, x1, z1, b); }
+  const pushOutOfBuildings = (x, z, r) => {
+    let px = 0, pz = 0;
+    for (const b of bColl.around(x, z, r + 1)) {
+      const pts = b.pts, n = pts.length;
+      let inside = false, bd = 1e9, bx = 0, bz = 0;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const [xi, zi] = pts[i], [xj, zj] = pts[j];
+        if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+        const dx = xi - xj, dz = zi - zj, t = Math.max(0, Math.min(1, ((x - xj) * dx + (z - zj) * dz) / (dx * dx + dz * dz || 1)));
+        const cx = xj + dx * t, cz = zj + dz * t, d = Math.hypot(x - cx, z - cz);
+        if (d < bd) { bd = d; bx = cx; bz = cz; }
+      }
+      if (!inside && bd >= r) continue;
+      const nx = (x - bx) / (bd || 1), nz = (z - bz) / (bd || 1), k = inside ? -(bd + r) : r - bd;
+      px += nx * k; pz += nz * k; x += nx * k; z += nz * k;
+    }
+    return px || pz ? { x: px, z: pz } : null;
+  };
   const bq = {};
-  W.bounds = (x, z, r, foot) => {
+  const deckBounds = (x, z, r, foot) => {
     if (onPad(x, z, -r - 0.4)) return null;
     const s = index.query(x, z, 90, -1, bq);
     if (!s) {
-      // far off: snap back to the nearest point on the road
       const f = index.query(x, z, 3000, -1, bq); if (!f) return null;
       const c = f.c; return { x: c.x[f.i] - x, z: c.z[f.i] - z };
     }
@@ -183,18 +220,48 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     let du = 0;
     if (s.u > hi) du = hi - s.u; else if (s.u < lo) du = lo - s.u;
     let px = c.nx[i] * du, pz = c.nz[i] * du;
-    // carriageway ends (without a pad there): hold back
     const atEnd = (i === 0 && s.along < 0) || (i === c.n - 1 && s.along > 0);
     if (atEnd && !onPad(x, z, 2)) { px -= c.tx[i] * s.along; pz -= c.tz[i] * s.along; }
     if (!px && !pz) return null;
-    // a pad next to us wins if it is closer
     for (const p of pads) {
       const d = Math.hypot(x - p.x, z - p.z), lim = p.r - r - 0.4;
       if (d < lim + 6) { const k = lim / d; const qx = p.x + (x - p.x) * k - x, qz = p.z + (z - p.z) * k - z; if (Math.hypot(qx, qz) < Math.hypot(px, pz)) return { x: qx, z: qz }; }
     }
     return { x: px, z: pz };
   };
-  W.offRoad = () => false;
+  W.bounds = (x, z, r, foot, prevX, y = 0) => {
+    const deck = y > -4;
+    const db = deck ? deckBounds(x, z, r, foot) : null;
+    if (deck && !db) return null;                       // on the Ganga Path corridor
+    // on a ramp: stay between its parapets
+    const l = linkIndex.query(x, z, y, lq);
+    if (l && l.d < l.hw + 1.5) {
+      const lim = l.hw - r - 0.1;
+      if (l.d <= lim) return null;
+      if (l.y - terrain.at(x, z) > 1.2) { const k = lim / l.d; return { x: l.px + (x - l.px) * k - x, z: l.pz + (z - l.pz) * k - z }; }
+      if (!deck) return pushOutOfBuildings(x, z, r);
+    }
+    if (deck) return db;
+    // street level: anywhere on land, buildings are solid, the river is not drivable
+    if (land.classAt(x, z) === 1 && terrain.at(x, z) < GROUND - 1.2) {
+      for (let a = 0; a < 8; a++) for (const d of [4, 8, 14]) {
+        const ax = x + Math.cos(a * Math.PI / 4) * d, az = z + Math.sin(a * Math.PI / 4) * d;
+        if (terrain.at(ax, az) > GROUND - 0.6) return { x: (ax - x) * 0.5, z: (az - z) * 0.5 };
+      }
+    }
+    return pushOutOfBuildings(x, z, r);
+  };
+  const sq = new Set();
+  W.offRoad = (x, z) => {
+    if (index.query(x, z, 10, -1, bq)) return false;
+    if (linkIndex.query(x, z, undefined, lq)?.d < 6) return false;
+    sq.clear();
+    for (const [ax, az, bx, bz, cls] of sGridQ.around(x, z, 8, sq)) {
+      const dx = bx - ax, dz = bz - az, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      if (Math.hypot(x - ax - dx * t, z - az - dz * t) < [13, 10, 8, 6, 4.5, 3][cls] / 2 + 1) return false;
+    }
+    return true;
+  };
 
   // ---------- OBBs (fx / props); buildings are off the drivable corridor ----------
   W.addOBB = (x, z, hw, hl, yaw = 0) => {
@@ -282,6 +349,11 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
       g.beginPath();
       for (let i = Math.max(0, r.i - 120), k = 0; i < Math.min(c.n, r.i + 120); i++, k++) { const off = (CW_IN + CW_OUT) / 2; const x = c.x[i] + c.nx[i] * off, z = c.z[i] + c.nz[i] * off; k ? g.lineTo(x, z) : g.moveTo(x, z); }
       g.stroke();
+    }
+    g.strokeStyle = '#5e6068';
+    for (const l of links) {
+      const [sx, sz] = l.p[0]; if (Math.abs(sx - px) > 900 || Math.abs(sz - pz) > 900) continue;
+      g.lineWidth = l.hw * 2; g.beginPath(); l.p.forEach(([x, z], k) => (k ? g.lineTo(x, z) : g.moveTo(x, z))); g.stroke();
     }
     g.fillStyle = '#6a6d76'; for (const p of pads) { g.beginPath(); g.arc(p.x, p.z, p.r, 0, Math.PI * 2); g.fill(); }
     g.fillStyle = '#c9ab80'; for (const gz of ghatZones) { g.beginPath(); g.arc(gz.ex, gz.ez, 12, 0, Math.PI * 2); g.fill(); }

@@ -131,6 +131,24 @@ function roadDist(x, z, maxR = 2000) {
   return best;
 }
 
+// ---------------------------------------------------------------- junction ramps (motorway_link) + side pieces
+function buildLinks() {
+  const out = [];
+  for (const w of roads) {
+    const t = w.tags || {};
+    if (!/^motorway(_link)?$/.test(t.highway) || /AIIMS|Kacchi|Bidupur/i.test(t.name || '')) continue;
+    const pts = w.geometry.map((p) => proj(p.lat, p.lon));
+    const d = pts.map((p) => roadDist(p[0], p[1], 400));
+    let len = 0; for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (t.highway === 'motorway' && Math.max(...d) < 9) continue;     // part of the main carriageways
+    if (len < 15 || Math.min(...d) > 300) continue;
+    const s = [pts[0]]; for (let i = 1; i < pts.length; i++) { const q = s[s.length - 1]; if (Math.hypot(pts[i][0] - q[0], pts[i][1] - q[1]) > 2 || i === pts.length - 1) s.push(pts[i]); }
+    out.push({ id: w.id, br: t.bridge ? 1 : 0, ow: t.oneway === 'yes' ? 1 : 0, lanes: +(t.lanes || (t.oneway === 'yes' ? 1 : 2)), p: s.flatMap((q) => [r1(q[0]), r1(q[1])]), d: s.map((q) => Math.min(999, Math.round(roadDist(q[0], q[1], 400)))) });
+  }
+  return out;
+}
+const links = buildLinks();
+
 // ---------------------------------------------------------------- geometry helpers
 function simplify(pts, tol) { // Douglas-Peucker on [[x,z]...]
   if (pts.length < 4) return pts;
@@ -373,7 +391,7 @@ fs.writeFileSync(path.join(OUT, 'land.png'), png(NZ, NX, img));
 // ---------------------------------------------------------------- write
 const meta = { src: 'OpenStreetMap contributors, ODbL 1.0', lat0: LAT0, lon0: LON0, axes: 'x = metres north, z = metres east, y = up', built: new Date().toISOString().slice(0, 10) };
 const write = (n, o) => { const s = JSON.stringify(o); fs.writeFileSync(path.join(OUT, n), s); return (s.length / 1024).toFixed(0) + ' KB'; };
-console.log('road      ', write('road.json', { meta, ...road }), `eb ${road.eb.len} m, wb ${road.wb.len} m`);
+console.log('road      ', write('road.json', { meta, ...road, links }), `eb ${road.eb.len} m, wb ${road.wb.len} m, ${links.length} ramps`);
 console.log('buildings ', write('buildings.json', { meta, fmt: '[type, height dm, heightFromTag, [x0,z0, dx,dz...] dm, name?]', b: bout }), `${bout.length} kept (${named} named, ${bskip} tiny skipped)`);
 console.log('streets   ', write('streets.json', { meta, fmt: '[class, bridge, [dx,dz...] dm delta from 0, name?]', s: sout }), `${sout.length}`);
 console.log('poi       ', write('poi.json', { meta, pois, ghats, places }), `${pois.length} pois, ${ghats.length} ghats, ${places.length} places`);

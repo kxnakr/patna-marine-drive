@@ -355,7 +355,7 @@ function exitCar() {
     const x = car.x + off * o.c + fore * o.hl * o.s;
     const z = car.z - off * o.s + fore * o.hl * o.c;
     const y = world.heightAt(x, z, car.y);
-    if (Math.abs(y - car.y) > 0.6 || bounds(x, z, walker.r, world, true, car.x)) return false;
+    if (Math.abs(y - car.y) > 0.6 || bounds(x, z, walker.r, world, true, car.x, car.y)) return false;
     if (world.near(z).some((wall) => circleOBB(x, z, walker.r, wall))) return false;
     if (other.some((v) => circleOBB(x, z, walker.r + 0.25, vehicleBox(v)))) return false;
     walker.x = x; walker.z = z; walker.y = y;
