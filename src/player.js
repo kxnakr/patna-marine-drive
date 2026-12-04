@@ -122,7 +122,7 @@ export class PlayerVehicle {
     const detailed = options.detailed !== false && vd.hi;
     this.detailed = Boolean(detailed);
     this.trafficOnly = !!options.traffic;
-    this.paint = new Map();
+    this.paint = new Map(); this.paintColor = options.paint || null;
     const wheelSet = new Set(vd.wheels.map((w) => w.node));
     const src = (detailed || vd.node).clone(true);
     src.position.set(0, 0, 0); src.rotation.set(0, 0, 0); src.scale.set(1, 1, 1); src.updateMatrixWorld(true);
@@ -134,9 +134,11 @@ export class PlayerVehicle {
       if (!o.isMesh) return;
       o.castShadow = !silhouette && !o.material.transparent;
       o.receiveShadow = !o.material.transparent;
-      if (this.trafficOnly && o.material.userData.paint && !o.material.map) {
+      // a taken traffic car keeps the colour it was painted in traffic
+      if ((this.trafficOnly || options.paint) && o.material.userData.paint && !o.material.map) {
         if (!this.paint.has(o.material)) this.paint.set(o.material, o.material.clone());
         o.material = this.paint.get(o.material);
+        if (options.paint) o.material.color.copy(options.paint);
       }
       const k = vehiclePartName(o, src);
       if (k === 'head' || k === 'tail') {

@@ -357,7 +357,7 @@ function enter(t) {
   if (t.kind === 'own') { car = t.v; }
   else {
     const v = t.v;
-    const pv = new PlayerVehicle(scene, v.type, v.variant);
+    const pv = new PlayerVehicle(scene, v.type, v.variant, { paint: v.pcol });
     pv.x = v.x; pv.z = v.z; pv.y = v.y; pv.yaw = v.yaw; pv.vx = Math.sin(v.yaw) * v.speed * 0.3; pv.vz = Math.cos(v.yaw) * v.speed * 0.3;
     traffic.hide(v); parked.push(pv); car = pv;
     hud.toast(v.type === 'bike' ? 'Bike borrowed. Ride safe!' : v.type === 'auto' ? 'Auto-rickshaw hijacked!' : 'Vehicle hijacked!');
@@ -368,7 +368,7 @@ function enter(t) {
   const current = car;
   if (!quality.low && !current.detailed) loadHi(current.variant).then(() => {
     if (!A.veh[current.variant].hi || !parked.includes(current)) return;
-    const detailed = new PlayerVehicle(scene, current.type, current.variant);
+    const detailed = new PlayerVehicle(scene, current.type, current.variant, { paint: current.paintColor });
     for (const field of ['x', 'y', 'z', 'yaw', 'vx', 'vz', 'vf', 'speed', 'spin', 'steer', 'steerAngle', 'pitch', 'roll', 'lean', 'slope', 'slip', 'braking', 'impact', 'pedal', 'reverseTime']) {
       detailed[field] = current[field];
     }
