@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as C from './config.js';
 import { TYPES } from './vehicles.js';
 import { A, lampGlowMat, vehiclePartName } from './assets.js';
-import { Avatar, advanceGait } from './people.js';
+import { Avatar, advanceGait, bakePose } from './people.js';
 import { contactMaterial, vehicleCaster } from './vehicle-shadows.js';
 import { beamTexture, tharPlate } from './tex.js';
 
@@ -169,7 +169,7 @@ export class PlayerVehicle {
         m.decompose(o.position, o.quaternion, o.scale);
         spin.add(o);
       }
-      return { pivot, mesh: spin, front: w.front, r: (bb.max.y - bb.min.y) / 2 };
+      return { pivot, mesh: spin, front: w.front, r: (bb.max.y - bb.min.y) / 2, base: pivot.position.clone() };
     });
     const front = this.wheels.filter((w) => w.front), back = this.wheels.filter((w) => !w.front);
     this.frontAxle = front.length ? front.reduce((n, w) => n + w.pivot.position.z, 0) / front.length : vd.L * 0.31;
@@ -202,6 +202,21 @@ export class PlayerVehicle {
         for (const mesh of seatedPerson(7, 'drive')) this.driver.add(mesh.clone());
       }
     }
+    if (!this.trafficOnly && type === 'bike' && this.riderMeshes?.length) {
+      // The model's own rider is the stranger you took it from: you ride it yourself. Bake the
+      // player's avatar in the riding pose and fit it where the original rider sat.
+      const box = new THREE.Box3(), mb = new THREE.Box3();
+      for (const o of this.riderMeshes) { o.geometry.computeBoundingBox(); box.union(mb.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld)); }
+      const tpl = A.people[7], parts = tpl && (tpl.ride ||= bakePose(tpl, 'ride'));
+      if (parts) {
+        const pb = new THREE.Box3();
+        for (const { geo } of parts) { geo.computeBoundingBox(); pb.union(geo.boundingBox); }
+        const k = THREE.MathUtils.clamp((box.max.y - box.min.y) / (pb.max.y - pb.min.y), 0.8, 1.05);
+        this.driver.scale.setScalar(k);
+        this.driver.position.set((box.min.x + box.max.x) / 2 - (pb.min.x + pb.max.x) / 2 * k, box.min.y - pb.min.y * k + 0.02, (box.min.z + box.max.z) / 2 - (pb.min.z + pb.max.z) / 2 * k);
+        for (const { geo, mat } of parts) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; this.driver.add(m); }
+      }
+    }
     this.driver.visible = false;
     this.body.add(this.driver);
     let hasLamp = false; src.traverse((o) => { if (o.isMesh && vehiclePartName(o, src) === 'head') hasLamp = true; });
@@ -223,7 +238,7 @@ export class PlayerVehicle {
     this.steerAngle = 0; this.pedal = 0; this.reverseTime = 0; this.travel = 0; this.yawTravel = 0;
   }
   get r() { return this.dims.W / 2 + 0.3; }
-  setDriven(d) { this.driven = d; this.driver.visible = d; this.spot.visible = d; for (const m of this.riderMeshes || []) m.visible = d; }
+  setDriven(d) { this.driven = d; this.driver.visible = d; this.spot.visible = d; for (const m of this.riderMeshes || []) m.visible = d && !this.driver.children.length; }
   dispose() {
     this.group.removeFromParent();
     this.headMat.dispose(); this.tailMat.dispose(); this.beamMat.dispose();
@@ -369,7 +384,13 @@ export class PlayerVehicle {
         const travel = (this.travel - this.yawTravel * w.pivot.position.x) / Math.cos(w.pivot.rotation.y);
         w.mesh.rotation.x = (w.mesh.rotation.x + travel / w.r) % (Math.PI * 2);
       }
-      if (this.type === 'bike') w.pivot.rotation.z = this.lean;
+      if (this.type === 'bike') {
+        // the frame leans about the contact line, so each wheel centre swings with it; leaning a
+        // wheel about its own hub left it standing while the frame slid sideways off it
+        const c = Math.cos(this.lean), sn = Math.sin(this.lean), b = w.base;
+        w.pivot.position.set(b.x * c - b.y * sn, b.x * sn + b.y * c, b.z);
+        w.pivot.rotation.z = this.lean;
+      }
     }
     const on = this.driven ? 1 : 0;
     const head = this.synth ? night * 1.6 * on : 0.28 + on * (0.4 + night * 1.2);
