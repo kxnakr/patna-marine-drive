@@ -41,13 +41,13 @@ const LAYERS = {
          nwr[landuse~"^(grass|recreation_ground|cemetery|farmland|meadow|forest|orchard|village_green)$"](${B});
          nwr[amenity~"^(university|college|school|hospital)$"](${B});`,
 };
-const SPLIT = { buildings: 6, streets: 1, poi: 2, land: 1 };
+const SPLIT = { buildings: 12, streets: 1, poi: 2, land: 1 };
 const OUT = { roads: 'geom', bridges: 'geom', streets: 'geom', buildings: 'geom', poi: 'center tags', land: `geom(${B})` };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function overpass(q) {
   let wait = 25000;
-  for (let attempt = 0; attempt < 7; attempt++) {
+  for (let attempt = 0; attempt < 10; attempt++) {
     const url = ENDPOINTS[attempt % ENDPOINTS.length];
     try {
       const res = await fetch(url, { method: 'POST', headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q), signal: AbortSignal.timeout(240000) });
@@ -56,7 +56,7 @@ async function overpass(q) {
       console.warn(`  ${url} -> ${res.status} ${text.slice(0, 120).replace(/\s+/g, ' ')}`);
     } catch (e) { console.warn(`  ${url} -> ${e.message}`); }
     console.warn(`  retry in ${wait / 1000}s`);
-    await sleep(wait); wait *= 2;
+    await sleep(wait); wait = Math.min(wait * 2, 400000);
   }
   throw new Error('Overpass failed');
 }
@@ -73,8 +73,14 @@ for (const [name, body] of Object.entries(LAYERS)) {
     const w = BBOX[1] + (BBOX[3] - BBOX[1]) * k / strips, e = BBOX[1] + (BBOX[3] - BBOX[1]) * (k + 1) / strips;
     const bb = [BBOX[0], w, BBOX[2], e].map((v) => +v.toFixed(5)).join(',');
     const q = `[out:json][timeout:180][maxsize:536870912];(${body.replaceAll(B, bb)});out ${OUT[name].replaceAll(B, bb)};`;
-    console.log(`${name}: fetching ${k + 1}/${strips}…`);
-    const part = JSON.parse(await overpass(q));
+    const partFile = path.join(CACHE, `${name}.part${k}of${strips}.json`);
+    let part;
+    if (!force && fs.existsSync(partFile)) part = JSON.parse(fs.readFileSync(partFile, 'utf8'));
+    else {
+      console.log(`${name}: fetching ${k + 1}/${strips}…`);
+      const text = await overpass(q); part = JSON.parse(text);
+      if (strips > 1) fs.writeFileSync(partFile, text);
+    }
     for (const el of part.elements) { const id = el.type + el.id; if (!seen.has(id)) { seen.add(id); elements.push(el); } }
     await sleep(3000);
   }

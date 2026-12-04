@@ -75,6 +75,17 @@ function extrude(T, b, col, base = GROUND - 0.4) {
     const v0 = (base - GROUND) * V_PER_M, v1 = (top + parapet - GROUND) * V_PER_M;
     B.quad([ax, base, az], [bx, base, bz], [bx, top + parapet, bz], [ax, top + parapet, az], want, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], col);
   }
+  // ground-floor shop fronts (shutters / open shops) on commercial buildings
+  if (b.type === 3 || b.shop) {
+    const S = T.get(cx, cz, 'shop'); let u = 0;
+    for (let i = 0; i < n; i++) {
+      const [ax, az] = pts[i], [bx, bz] = pts[(i + 1) % n], L = Math.hypot(bx - ax, bz - az);
+      if (L < 3) continue;
+      const ox = (bz - az) / L * 0.06, oz = -(bx - ax) / L * 0.06, y0 = GROUND, y1 = GROUND + 3.0;
+      const u0 = u + (b.seed || 0), u1 = u0 + L / 3.6; u = u1;
+      S.quad([ax + ox, y0, az + oz], [bx + ox, y0, bz + oz], [bx + ox, y1, bz + oz], [ax + ox, y1, az + oz], [ox, 0, oz], [[u0 / 4, 0], [u1 / 4, 0], [u1 / 4, 1], [u0 / 4, 1]]);
+    }
+  }
   // flat roof (slightly darker; uv points at a window-free texel)
   const contour = pts.map((p) => new THREE.Vector2(p[0], p[1]));
   let tris;
@@ -202,7 +213,7 @@ export function buildBuildings(list, T, R) {
   for (const b of list) {
     col.setHex(b.type === 5 ? (R() < 0.5 ? 0xf0e6d2 : 0xe6b36a) : b.type === 4 ? 0x9a978f : PALETTE[(R() * PALETTE.length) | 0]);
     col.multiplyScalar(0.9 + R() * 0.14);
-    const [cx, cz] = extrude(T, b, col);
+    b.seed = Math.floor(R() * 4); const [cx, cz] = extrude(T, b, col);
     if ((b.type === 0 || b.type === 1 || b.type === 2) && R() < 0.62 && inside(b.pts, cx, cz)) tanks.push([cx + (R() - 0.5) * 2, GROUND + b.h, cz + (R() - 0.5) * 2]);
   }
   return tanks;
@@ -335,4 +346,30 @@ export function buildSignMeshes(signs) {
     meshes.push(new THREE.Mesh(geo, m));
   }
   return meshes;
+}
+
+// Shop-front strip texture: 4 bays per repeat, a mix of rolling shutters and lit open shops.
+export function shopTextures() {
+  const W = 1024, H = 256, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const e = document.createElement('canvas'); e.width = W; e.height = H;
+  const g = c.getContext('2d'), ge = e.getContext('2d');
+  ge.fillStyle = '#000'; ge.fillRect(0, 0, W, H);
+  const goods = ['#c43b2c', '#e0b03a', '#2f6db0', '#3c8f4a', '#d77a2a', '#8e3d8e', '#f2efe6'];
+  for (let k = 0; k < 4; k++) {
+    const X = k * 256;
+    g.fillStyle = '#5a5650'; g.fillRect(X, 0, 256, H);              // pillars / lintel
+    g.fillStyle = '#3e3b37'; g.fillRect(X, 0, 256, 30);
+    const open = k === 1 || k === 3;
+    if (!open) {
+      for (let y = 34; y < H - 6; y += 6) { g.fillStyle = y % 12 ? '#8c8f92' : '#73767a'; g.fillRect(X + 12, y, 232, 6); }
+      g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(X + 12, H - 14, 232, 8);
+    } else {
+      g.fillStyle = '#2a2420'; g.fillRect(X + 12, 34, 232, H - 40);
+      for (let r = 0; r < 4; r++) for (let q = 0; q < 9; q++) { g.fillStyle = goods[(r * 3 + q * 5 + k) % goods.length]; g.fillRect(X + 18 + q * 25, 44 + r * 46, 20, 34); }
+      ge.fillStyle = '#ffd9a0'; ge.globalAlpha = 0.75; ge.fillRect(X + 12, 34, 232, H - 40); ge.globalAlpha = 1;
+      g.fillStyle = 'rgba(255,240,200,.15)'; g.fillRect(X + 12, 34, 232, 10);
+    }
+  }
+  const mk = (cv) => { const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 8; return t; };
+  return { map: mk(c), emissive: mk(e) };
 }

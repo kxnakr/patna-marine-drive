@@ -10,7 +10,7 @@ import { rng } from '../geo.js';
 import { loadOSM, Carriageway, RoadIndex, Land, EMB, GROUND, CW_IN, CW_OUT, PARAPET, LANES, ring } from './data.js';
 import { Tiles, Streamer } from './batch.js';
 import { buildRoad, buildLamps } from './road.js';
-import { decodeBuildings, decodeStreets, buildStreets, infill, buildBuildings, buildTanks, placeSigns, buildSignMeshes, SpatialGrid } from './city.js';
+import { decodeBuildings, decodeStreets, buildStreets, infill, buildBuildings, buildTanks, placeSigns, buildSignMeshes, SpatialGrid, shopTextures } from './city.js';
 import { Terrain, landTexture, buildWater, buildGhats, ghatHeight } from './terrain.js';
 import { buildLanePaths } from './lanes.js';
 import { buildTrees } from './trees.js';
@@ -73,6 +73,15 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   }
   const L = buildLamps(lamps, headMat);
   L.meshes.forEach(add); W.lampPos = L.lampPos;
+  { // warm light pools on the carriageways under each lamp head (additive decals, night only)
+    const g = new THREE.PlaneGeometry(13, 17); g.rotateX(-Math.PI / 2);
+    const m = new THREE.MeshBasicMaterial({ map: TX.glowTexture(), color: 0xffc98a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const heads = lamps.flatMap((l) => (l.double ? [1, -1] : [1]).map((s) => [l.x + l.nx * 2.6 * s, l.y, l.z + l.nz * 2.6 * s, l.yaw]));
+    const im = new THREE.InstancedMesh(g, m, heads.length), o = new THREE.Object3D();
+    heads.forEach(([x, y, z, yaw], i) => { o.position.set(x, 0.06, z); o.rotation.set(0, yaw, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
+    im.frustumCulled = false; im.renderOrder = 2; add(im);
+    onNight((n) => { m.opacity = n * 0.5; im.visible = n > 0.03; });
+  }
   stats.lamps = lamps.length;
 
   // ---------- terrain + water ----------
@@ -102,7 +111,10 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const tanks = buildBuildings(allB, cityT, R);
   const ghatT = new Tiles(500);
   const ghatZones = buildGhats(osm.poi.ghats, land, terrain, ghatT);
-  const cityMeshes = [...cityT.meshes({ bld: bldMat, street: streetMat }, { shadow: { bld: true } }), ...ghatT.meshes({ ghat: ghatMat })];
+  const shopTex = shopTextures();
+  const shopMat = new THREE.MeshStandardMaterial({ map: shopTex.map, roughness: 0.8, emissive: 0xffffff, emissiveMap: shopTex.emissive, emissiveIntensity: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  onNight((n) => { shopMat.emissiveIntensity = n * 1.1; });
+  const cityMeshes = [...cityT.meshes({ bld: bldMat, street: streetMat, shop: shopMat }, { shadow: { bld: true } }), ...ghatT.meshes({ ghat: ghatMat })];
   for (const m of cityMeshes) { add(m); stream.add(m, m.material === streetMat ? 1400 : 2400); }
   const tankMesh = add(buildTanks(tanks));
   const signMeshes = buildSignMeshes(signs);
