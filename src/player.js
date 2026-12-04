@@ -7,6 +7,35 @@ import { contactMaterial, vehicleCaster } from './vehicle-shadows.js';
 import { beamTexture, tharPlate } from './tex.js';
 
 let beamMap, plateMesh;
+// The modelled steering wheel (int_wheel_* meshes) goes under a pivot on its column axis so it can turn.
+function steeringPivot(src) {
+  const parts = [];
+  src.traverse((o) => { if (o.isMesh && /^int_wheel_/.test(o.name)) parts.push(o); });
+  const rim = parts.find((o) => /rim/.test(o.name));
+  if (!rim) return null;
+  // the rim's plane normal (smallest spread direction of its vertices) is the column axis
+  const p = rim.geometry.attributes.position, v = new THREE.Vector3(), c = new THREE.Vector3(), pts = [];
+  for (let i = 0; i < p.count; i += Math.max(1, (p.count / 600) | 0)) { pts.push(v.fromBufferAttribute(p, i).applyMatrix4(rim.matrixWorld).clone()); c.add(pts.at(-1)); }
+  c.divideScalar(pts.length);
+  const m = new THREE.Matrix3(), e = m.elements;
+  for (const q of pts) { const d = q.clone().sub(c), a = [d.x, d.y, d.z]; for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) e[r * 3 + k] += a[r] * a[k]; }
+  // inverse power iteration finds the smallest-variance axis
+  const inv = m.clone().invert(); const axis = new THREE.Vector3(0, 0.3, 1).normalize();
+  for (let i = 0; i < 30; i++) axis.applyMatrix3(inv).normalize();
+  if (axis.z < 0) axis.negate();   // point toward the driver's face direction (+z is forward)
+  const pivot = new THREE.Group();
+  pivot.position.copy(c);
+  pivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
+  pivot.updateMatrixWorld(true);
+  const toPivot = pivot.matrixWorld.clone().invert();
+  for (const o of parts) {
+    const mw = o.matrixWorld.clone().premultiply(toPivot);
+    o.removeFromParent(); mw.decompose(o.position, o.quaternion, o.scale); pivot.add(o);
+  }
+  src.add(pivot);
+  return pivot;
+}
+
 function rearPlate() {
   if (!plateMesh) {
     const material = new THREE.MeshStandardMaterial({ map: tharPlate(), roughness: .38, metalness: .19 });
@@ -137,6 +166,15 @@ export class PlayerVehicle {
     this.frontAxle = front.length ? front.reduce((n, w) => n + w.pivot.position.z, 0) / front.length : vd.L * 0.31;
     this.backAxle = back.length ? back.reduce((n, w) => n + w.pivot.position.z, 0) / back.length : -vd.L * 0.31;
     this.wheelbase = Math.max(1.1, this.frontAxle - this.backAxle);
+    this.steerWheel = steeringPivot(src);
+    // the cabin cowl was modelled up to eye height and hid the road; keep it below the windscreen base
+    src.traverse((o) => {
+      if (!o.isMesh || o.name !== 'int_cowl') return;
+      const g = o.geometry.clone(); o.geometry = g; g.computeBoundingBox();
+      const { min, max } = g.boundingBox, top = min.y + (max.y - min.y) * 0.38, p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) p.setY(i, min.y + (p.getY(i) - min.y) * (top - min.y) / (max.y - min.y));
+      p.needsUpdate = true; g.computeBoundingBox(); g.computeBoundingSphere();
+    });
     this.body.add(src);
     if ((variant === 'Thar' || variant === 'Roxx') && !this.trafficOnly) this.body.add(rearPlate());
     if (silhouette) this.body.add(vehicleCaster(silhouette));
@@ -300,6 +338,8 @@ export class PlayerVehicle {
     this.chassis.rotation.x = this.slope || 0;
     if (this.contact) this.contact.rotation.x = this.chassis.rotation.x;
     this.body.rotation.set(cl(this.pitch, 0.035), 0, this.type === 'bike' ? this.lean : cl(this.roll, 0.055));
+    // about 14:1 steering ratio; the pivot z axis points away from the driver, so a left turn is a negative (anticlockwise) angle
+    if (this.steerWheel) this.steerWheel.rotation.z = THREE.MathUtils.clamp(-this.steerAngle * 14, -8.8, 8.8);
     for (const w of this.wheels) {
       const tangent = Math.tan(this.steerAngle);
       w.pivot.rotation.y = w.front ? Math.atan2(tangent, 1 - w.pivot.position.x * tangent / this.wheelbase) : 0;

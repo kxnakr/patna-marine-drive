@@ -208,9 +208,9 @@ function updateCamera(dt) {
   if (first) {
     // The Thar and Roxx have a modelled cabin: sit the eye at the driver's seat behind the wheel.
     const cabin = mode === 'car' && (car.variant === 'Thar' || car.variant === 'Roxx');
-    const heading = tgt.yaw, ahead = mode === 'car' ? (car.type === 'bike' ? .08 : cabin ? -.36 : -.15) : .14;
+    const heading = tgt.yaw, ahead = mode === 'car' ? (car.type === 'bike' ? .08 : cabin ? -.5 : -.15) : .14;
     const side = mode === 'car' && car.type !== 'bike' && car.type !== 'auto' ? (cabin ? -.4 : -.39) : 0;
-    const height = mode === 'car' ? (cabin ? 1.49 : car.dims.H * .84) : 1.59;
+    const height = mode === 'car' ? (cabin ? 1.56 : car.dims.H * .84) : 1.59;
     const sway = Math.sin(t * (mode === 'car' ? 9 : 7.3)) * Math.min(.032,spd * .009);
     camera.position.set(px + Math.sin(heading)*ahead + Math.cos(heading)*side,
       py + height + sway, pz + Math.cos(heading)*ahead - Math.sin(heading)*side);
