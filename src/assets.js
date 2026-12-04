@@ -348,7 +348,7 @@ function bakePose(tpl, clip, t) {
   if (driving) {
     const goal = new THREE.Vector3(), pole = new THREE.Vector3();
     for (const [name, side] of [['Left', 1], ['Right', -1]]) {
-      goal.copy(hips).add(new THREE.Vector3(side * 0.15, 0.47, 0.36));
+      goal.copy(hips).add(new THREE.Vector3(side * 0.19, 0.25, 0.42));   // hands at nine and three on the rim, not at chest height
       reach(bones[name + 'Arm'], bones[name + 'ForeArm'], bones[name + 'Hand'], goal, pole.set(side * 0.45, -1, -0.18));
     }
   }
