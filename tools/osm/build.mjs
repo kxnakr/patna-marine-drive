@@ -21,7 +21,17 @@ const OUT = path.resolve(HERE, '../../assets/osm');
 fs.mkdirSync(OUT, { recursive: true });
 const load = (n) => {
   const f = path.join(CACHE, n + '.json');
-  if (!fs.existsSync(f)) { console.warn(`(no cache for ${n}: run fetch.mjs; continuing without it)`); return []; }
+  if (!fs.existsSync(f)) {
+    // partial strips from an unfinished fetch are still usable
+    const parts = fs.readdirSync(CACHE).filter((p) => p.startsWith(n + '.part'));
+    if (parts.length) {
+      console.warn(`(${n}: using ${parts.length} partial strips)`);
+      const seen = new Set(), out = [];
+      for (const p of parts) for (const e of JSON.parse(fs.readFileSync(path.join(CACHE, p), 'utf8')).elements) if (!seen.has(e.type + e.id)) { seen.add(e.type + e.id); out.push(e); }
+      return out;
+    }
+    console.warn(`(no cache for ${n}: run fetch.mjs; continuing without it)`); return [];
+  }
   return JSON.parse(fs.readFileSync(f, 'utf8')).elements;
 };
 
@@ -162,6 +172,13 @@ function simplify(pts, tol) { // Douglas-Peucker on [[x,z]...]
   }
   return pts.filter((_, i) => keep[i]);
 }
+// closed ring: split at the vertex farthest from the first one, simplify both halves
+function simplifyRing(r, tol) {
+  if (r.length < 5) return r;
+  let k = 0, bd = -1; for (let i = 1; i < r.length; i++) { const d = (r[i][0] - r[0][0]) ** 2 + (r[i][1] - r[0][1]) ** 2; if (d > bd) { bd = d; k = i; } }
+  const a = simplify(r.slice(0, k + 1), tol), b = simplify(r.slice(k).concat([r[0]]), tol);
+  return a.concat(b.slice(1, -1));
+}
 const area = (r) => { let s = 0; for (let i = 0; i < r.length; i++) { const a = r[i], b = r[(i + 1) % r.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
 // join open member ways of a multipolygon into rings / chains
 function joinWays(ways) {
@@ -198,7 +215,7 @@ function chainsOf(e) {
 }
 
 // ---------------------------------------------------------------- buildings
-const BUFFER = 900;
+const BUFFER = 1100;
 const TYPE = (b) => {
   if (/^(house|residential|detached|semidetached_house|terrace|bungalow|dormitory)$/.test(b)) return 1;
   if (/^(apartments|flats|hotel)$/.test(b)) return 2;
@@ -231,7 +248,7 @@ for (const e of load('buildings')) {
     if (ring.length < 4) continue;
     const first = ring[0], last = ring[ring.length - 1];
     if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05) ring = ring.slice(0, -1);
-    ring = simplify(ring.concat([ring[0]]), 0.25).slice(0, -1);
+    ring = simplifyRing(ring, 0.25);
     if (ring.length < 3) continue;
     let a = area(ring);
     if (Math.abs(a) < 10) { bskip++; continue; }
@@ -253,6 +270,52 @@ for (const e of load('buildings')) {
     const nm = t.name || t['name:en'];
     if (nm) { rec.push(nm); named++; }
     bout.push(rec);
+  }
+}
+// Microsoft Global ML Building Footprints (ODbL) fill the gaps in OSM coverage (fetch-msb.mjs).
+// An OSM footprint wins wherever the two overlap.
+let msKept = 0;
+{
+  const f = path.join(CACHE, 'msbuildings.json');
+  if (fs.existsSync(f)) {
+    const osmGrid = new Map(), G = 30;
+    const decoded = bout.map((r) => { const pts = []; let x = 0, z = 0; for (let i = 0; i < r[3].length; i += 2) { x += r[3][i]; z += r[3][i + 1]; pts.push([x / 10, z / 10]); } return pts; });
+    decoded.forEach((pts, k) => {
+      let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const [x, z] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+      for (let i = Math.floor(x0 / G); i <= Math.floor(x1 / G); i++) for (let j = Math.floor(z0 / G); j <= Math.floor(z1 / G); j++) { const key = i + ',' + j; if (!osmGrid.has(key)) osmGrid.set(key, []); osmGrid.get(key).push(k); }
+    });
+    const inside = (pts, x, z) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, zi] = pts[i], [xj, zj] = pts[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; };
+    const covered = (pts, cx, cz) => {
+      for (const k of osmGrid.get(Math.floor(cx / G) + ',' + Math.floor(cz / G)) || []) {
+        const o = decoded[k];
+        if (inside(o, cx, cz)) return true;
+        let ox = 0, oz = 0; for (const p of o) { ox += p[0]; oz += p[1]; } ox /= o.length; oz /= o.length;
+        if (inside(pts, ox, oz)) return true;
+      }
+      return false;
+    };
+    const ms = JSON.parse(fs.readFileSync(f, 'utf8')).buildings;
+    for (const b of ms) {
+      let ring = b.c.map(([lat, lon]) => proj(lat, lon));
+      if (ring.length > 3 && Math.hypot(ring[0][0] - ring[ring.length - 1][0], ring[0][1] - ring[ring.length - 1][1]) < 0.05) ring = ring.slice(0, -1);
+      ring = simplifyRing(ring, 0.3);
+      if (ring.length < 3) continue;
+      let a = area(ring); if (Math.abs(a) < 12) continue;
+      if (a < 0) { ring.reverse(); a = -a; }
+      let cx = 0, cz = 0; for (const p of ring) { cx += p[0]; cz += p[1]; } cx /= ring.length; cz /= ring.length;
+      const rd = roadDist(cx, cz, BUFFER + 100);
+      if (rd > BUFFER) continue;
+      // canopies and false detections on the carriageway itself (toll plaza roof, parked trucks)
+      if (rd < 16 || ring.some((p) => roadDist(p[0], p[1], 40) < 9)) continue;
+      if (covered(ring, cx, cz)) continue;
+      const id = Math.abs(Math.round(cx * 7 + cz * 13));
+      const h = b.h > 0 ? b.h : storeys(0, a, id) * 3.2 + 0.9;
+      const flat = []; const ox = dm(ring[0][0]), oz = dm(ring[0][1]); flat.push(ox, oz);
+      let px = ox, pz = oz;
+      for (let i = 1; i < ring.length; i++) { const qx = dm(ring[i][0]), qz = dm(ring[i][1]); flat.push(qx - px, qz - pz); px = qx; pz = qz; }
+      bout.push([0, Math.round(h * 10), b.h > 0 ? 3 : 2, flat]);
+      msKept++;
+    }
   }
 }
 bout.sort((a, b) => a[3][1] - b[3][1]);
@@ -392,7 +455,7 @@ fs.writeFileSync(path.join(OUT, 'land.png'), png(NZ, NX, img));
 const meta = { src: 'OpenStreetMap contributors, ODbL 1.0', lat0: LAT0, lon0: LON0, axes: 'x = metres north, z = metres east, y = up', built: new Date().toISOString().slice(0, 10) };
 const write = (n, o) => { const s = JSON.stringify(o); fs.writeFileSync(path.join(OUT, n), s); return (s.length / 1024).toFixed(0) + ' KB'; };
 console.log('road      ', write('road.json', { meta, ...road, links }), `eb ${road.eb.len} m, wb ${road.wb.len} m, ${links.length} ramps`);
-console.log('buildings ', write('buildings.json', { meta, fmt: '[type, height dm, heightFromTag, [x0,z0, dx,dz...] dm, name?]', b: bout }), `${bout.length} kept (${named} named, ${bskip} tiny skipped)`);
+console.log('buildings ', write('buildings.json', { meta, fmt: '[type, height dm, source (0 OSM est. height, 1 OSM tagged height, 2 Microsoft est. height, 3 Microsoft height), [x0,z0, dx,dz...] dm, name?]', b: bout }), `${bout.length} kept (${bout.length - msKept} OSM, ${named} named, ${bskip} tiny skipped; ${msKept} Microsoft footprints)`);
 console.log('streets   ', write('streets.json', { meta, fmt: '[class, bridge, [dx,dz...] dm delta from 0, name?]', s: sout }), `${sout.length}`);
 console.log('poi       ', write('poi.json', { meta, pois, ghats, places }), `${pois.length} pois, ${ghats.length} ghats, ${places.length} places`);
 console.log('bridges   ', write('bridges.json', { meta, bridges }), bridges.map((b) => b.n || b.k).join(', '));

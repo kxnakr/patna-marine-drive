@@ -101,7 +101,9 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const osmB = decodeBuildings(osm.buildings);
   const cityT = new Tiles(500);
   buildStreets(streets, cityT, (x, z) => terrain.at(x, z));
-  const fill = opts.infill === false ? [] : infill({ buildings: osmB, streets, land, road: index, R, citySide });
+  // with the Microsoft footprints in the data the real fabric is complete: infill only on request (?fill=1)
+  const hasMS = osm.buildings.some((r) => r[2] >= 2);
+  const fill = opts.infill === false || (hasMS && !opts.forceInfill) ? [] : infill({ buildings: osmB, streets, land, road: index, R, citySide });
   const streetGrid = new SpatialGrid(60);
   for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; streetGrid.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz]); }
   // add the Ganga Path itself so roadside shops face it
@@ -141,11 +143,13 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     const T = new Tiles(1000), col = new THREE.Color(0xa7a29a), dark = new THREE.Color(0x6f6c68);
     for (const b of osm.bridges) {
       const p = []; for (let i = 0; i < b.p.length; i += 2) p.push([b.p[i], b.p[i + 1]]);
-      const hw = b.k === 'rail' ? 3.2 : b.oneway ? 5.2 : 8.5, y = b.k === 'rail' ? -1.5 : 0.5;
+      // a bridge that crosses the Ganga Path passes over it
+      const crosses = p.some(([x, z]) => { const r = index.query(x, z, 30); return r && Math.abs(r.u) < 12; });
+      const hw = b.k === 'rail' ? 3.2 : b.oneway ? 5.2 : 8.5, y = crosses ? 9 : b.k === 'rail' ? -1.5 : 0.5;
       for (let i = 0; i + 1 < p.length; i++) {
         const [ax, az] = p[i], [bx, bz] = p[i + 1], Lg = Math.hypot(bx - ax, bz - az); if (Lg < 1) continue;
         // skip pieces that sit on the Ganga Path itself
-        const q = index.query((ax + bx) / 2, (az + bz) / 2, 12); if (q && Math.abs(q.u) < 9) continue;
+        const q = index.query((ax + bx) / 2, (az + bz) / 2, 12); if (!crosses && q && Math.abs(q.u) < 9) continue;
         const nx = -(bz - az) / Lg * hw, nz = (bx - ax) / Lg * hw, B = T.get(ax, az, 'br');
         B.quad([ax + nx, y, az + nz], [ax - nx, y, az - nz], [bx - nx, y, bz - nz], [bx + nx, y, bz + nz], [0, 1, 0], null, col);
         for (const s of [1, -1]) B.quad([ax + nx * s, y + 1.1, az + nz * s], [bx + nx * s, y + 1.1, bz + nz * s], [bx + nx * s, y - 2.2, bz + nz * s], [ax + nx * s, y - 2.2, az + nz * s], [nx * s, 0, nz * s], null, dark);

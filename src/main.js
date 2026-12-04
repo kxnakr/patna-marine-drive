@@ -63,7 +63,7 @@ scene.add(sun, sun.target);
 scene.fog = new THREE.FogExp2(0x0b1018, 0.002);
 
 const realmap = REAL ? await import('./realmap/index.js') : null;
-const world = REAL ? await realmap.buildRealWorld(scene, quality, { infill: Q.get('fill') !== '0' }) : buildWorld(scene, quality);
+const world = REAL ? await realmap.buildRealWorld(scene, quality, { infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1' }) : buildWorld(scene, quality);
 if (!REAL) buildDiara(scene, world);
 // real lights borrowed from the nearest street lamps (fixed count, so no shader recompiles)
 const LAMP_N = quality.ultra ? 5 : quality.low ? 1 : quality.high ? 3 : 2, lampLights = [];
