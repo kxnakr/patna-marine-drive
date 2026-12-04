@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as C from './config.js';
 import * as TX from './tex.js';
 import { box, cyl, taper, paint, merge, groundQuad, strip, decal, rng, tintPatch } from './geo.js';
-import { A, VARIANTS, pbrTop } from './assets.js';
+import { A, VARIANTS, pbrTop, tyreMat } from './assets.js';
 import { addBridgeHardware, addGandhiMaidan, addKans, addPMCHRamp, insideMaidan, installThelas, countryBoat, tetherNaav } from './patna.js';
 import { buildBridges, bridgeDeck, obbTop, underBridge } from './bridges.js';
 
@@ -571,7 +571,7 @@ export function buildWorld(scene, quality = {}) {
       const list = byVar[vn], meshes = [];
       for (const part of A.veh[vn].parts) {
         if (part.rider) continue;
-        const im = new THREE.InstancedMesh(part.geo, part.mat, list.length);
+        const im = new THREE.InstancedMesh(part.geo, part.wheel && part.geo.attributes.wc ? tyreMat(part.mat) : part.mat, list.length);
         const tint = /body/i.test(part.mat.name) && !part.wheel;
         list.forEach((z, i) => {
           const r = rng(Math.round(z * 100))();

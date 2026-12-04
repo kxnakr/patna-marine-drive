@@ -46,9 +46,74 @@ function avgColor(img) {
   }
   catch (e) { return new THREE.Color(0.5, 0.5, 0.5); }
 }
-const SOLID = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.3, envMapIntensity: 1 });
-const glassOptions = { color: 0x263239, roughness: 0.16, metalness: 0.08, transparent: true, opacity: 0.58, depthWrite: false, envMapIntensity: 1.3, forceSinglePass: true };
+// Flat-coloured parts collapse into one vertex-coloured material. Each vertex keeps its source
+// material's roughness + metalness (attribute rm), so rubber stays matte and chrome stays chrome
+// instead of every trim, tyre and seat sharing one half-metallic sheen.
+export function solidPatch(sh) {
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 rm; varying vec2 vRM;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRM = rm;');
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vRM;')
+    .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRM.x;')
+    .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vRM.y;');
+}
+// Wheel parts carry their hub (wc.xyz) and outer radius (tyre). Everything past ~0.69 r from the hub
+// is the tyre (rims end at ~0.6 r): rubber black and matte whatever the source atlas painted there
+// (several models ship light-grey 'toy' tyres).
+export function tyrePatch(sh) {
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float tyre; attribute vec4 wc; varying vec3 vHub;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHub = vec3((position.yz - wc.yz) / max(tyre, 1e-3), tyre);');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vHub;')
+    .replace('#include <color_fragment>', '#include <color_fragment>\nfloat vTyre = vHub.z > 0. ? smoothstep(.67, .71, length(vHub.xy)) : 0.;\ndiffuseColor.rgb = mix(diffuseColor.rgb, min(diffuseColor.rgb, vec3(.02)), vTyre);')
+    .replace('#include <normal_fragment_begin>', 'roughnessFactor = mix(roughnessFactor, .86, vTyre); metalnessFactor = mix(metalnessFactor, 0., vTyre);\n#include <normal_fragment_begin>');
+}
+// Static (parked) wheel material: tyre band only, no spin.
+const _tyreMats = new Map();
+export function tyreMat(src) {
+  if (!_tyreMats.has(src)) {
+    const m = src.clone();
+    m.onBeforeCompile = (sh) => { if (src.userData.solid) solidPatch(sh); tyrePatch(sh); };
+    m.customProgramCacheKey = () => 'tyre-' + (src.customProgramCacheKey?.() || '');
+    _tyreMats.set(src, m);
+  }
+  return _tyreMats.get(src);
+}
+const SOLID = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, envMapIntensity: 1, userData: { solid: true } });
+SOLID.onBeforeCompile = solidPatch;
+SOLID.customProgramCacheKey = () => 'solid-rm';
+// Car glass: dark smoked tint. Real glass transmits most light head-on and turns into a mirror at
+// grazing angles (Fresnel), so the opacity rises toward the silhouette of every pane.
+const glassOptions = { color: 0x151b1f, roughness: 0.06, metalness: 0, transparent: true, opacity: 0.6, depthWrite: false, envMapIntensity: 1.45, forceSinglePass: true };
+function glassPatch(sh) {
+  sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `float gF = 1.0 - abs(dot(normalize(normal), normalize(vViewPosition)));
+diffuseColor.a = mix(diffuseColor.a, 0.93, gF * gF * gF);
+#include <opaque_fragment>`);
+}
 const GLASS = new THREE.MeshStandardMaterial(glassOptions);
+GLASS.onBeforeCompile = glassPatch; GLASS.customProgramCacheKey = () => 'car-glass';
+// Source models (mostly Sketchfab exports) carry nonsense PBR values: half-metallic tyres, leather and
+// trims, and lamp lenses with roughness 1. Put each surface back to what it is physically.
+const RUBBER = /(tire|tyre|rubber|sidewall|tread)/i, INTERIOR_NAME = /(^|_)int(_|\d|$)|interior|seat|lether|leather/i;
+const METALLIC = /chrome|metal|steel|silver|alloy|rim|gold|alu|mirror|pedal/i;
+const LENS = /light|lamp|indicator|reflector|lens|amber|foglight|revlight|breaklight/i;
+function realMaterial(m) {
+  if (!m || m.userData.real || m.userData.paint || m.isMeshBasicMaterial || m.metalness === undefined) return;
+  m.userData.real = true;
+  if (RUBBER.test(m.name) && !INTERIOR_NAME.test(m.name)) {
+    if (m.map) m.color.multiplyScalar(0.45);
+    else if (m.color.getHSL({}).l > 0.075) m.color.setRGB(0.016, 0.016, 0.017);   // ~#232324 sRGB: rubber, not grey plastic
+    m.roughness = 0.86; m.metalness = 0; m.metalnessMap = null;
+    if (m.clearcoat) m.clearcoat = 0;
+    m.needsUpdate = true; return;
+  }
+  if (METALLIC.test(m.name) || m.metalnessMap) return;
+  // lamp lenses are smooth moulded polycarbonate
+  if (LENS.test(m.name)) { if (!m.roughnessMap && m.roughness > 0.4) m.roughness = 0.14; if (m.metalness > 0.3) m.metalness = 0.1; return; }
+  // painted/plastic/leather parts exported half-metallic: dielectric
+  if (m.metalness > 0.2 && m.metalness < 0.95) m.metalness = 0;
+  // nothing on a car is a perfect diffuser: give flat 'roughness 1' atlases a satin sheen
+  if (!m.roughnessMap && m.roughness > 0.9) m.roughness = 0.62;
+}
 const isGlass = (m) => !/tail|headlight|fog|lamp|mirror|cluster|compactor|windshield_text/i.test(m.name)
   && (!m.color || m.color.r < Math.max(m.color.g, m.color.b) * 1.6 + 0.10)
   && (/glass|windscreen|windshield|window/i.test(m.name) || m.transmission > 0.55 || m.name === 'aiStandardSurface41SG');
@@ -87,7 +152,8 @@ function prepVehicle(node, fix = {}) {
   const keepTex = new Set([...triN.entries()].filter(([m]) => m.map && !isGlass(m)).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([m]) => m));
   node.traverse((o) => {
     if (!o.isMesh) return;
-    if (fix[o.material.name]) Object.assign(o.material, fix[o.material.name]), o.material.needsUpdate = true;
+    if (fix[o.material.name]) Object.assign(o.material, fix[o.material.name]), o.material.needsUpdate = o.material.userData.real = true;
+    if (!isGlass(o.material)) realMaterial(o.material);
     const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
     let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
     g.applyMatrix4(m);
@@ -98,7 +164,9 @@ function prepVehicle(node, fix = {}) {
     if (nm === 'head') { head.push(g); return; }
     if (nm === 'tail') { tail.push(g); return; }
     g.computeBoundingBox(); box.union(g.boundingBox);
-    if (nm.startsWith('wheel')) {   // one wheel may be several meshes (one per material): union them by prefix
+    // only wheel<N> nodes are wheels (some exports name their whole body node 'wheel_rf_...')
+    const isWheel = /^wheel\d/.test(nm);
+    if (isWheel) {   // one wheel may be several meshes (one per material): union them by prefix
       const w = wheels.find((q) => q.key === nm);
       if (w) w.bb.union(g.boundingBox); else wheels.push({ key: nm, bb: g.boundingBox.clone(), node: nm });
     }
@@ -106,13 +174,15 @@ function prepVehicle(node, fix = {}) {
     if (mat === GLASS || mat === HI_GLASS || isGlass(mat)) mat = GLASS;
     else if ((tiny(mat) || !keepTex.has(mat)) && !mat.userData.paint && !mat.transparent && !mat.alphaTest) {
       const c = mat.color.clone(); if (mat.map?.image) c.multiply(avgColor(mat.map.image));
-      const n = g.attributes.position.count, col = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+      const n = g.attributes.position.count, col = new Float32Array(n * 3), rm = new Float32Array(n * 2);
+      const rough = THREE.MathUtils.clamp(mat.roughness ?? 0.6, 0.04, 1), metal = mat.metalnessMap ? 0.3 : (mat.metalness ?? 0);
+      for (let i = 0; i < n; i++) { col.set([c.r, c.g, c.b], i * 3); rm[i * 2] = rough; rm[i * 2 + 1] = metal; }
       g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      g.setAttribute('rm', new THREE.BufferAttribute(rm, 2));
       mat = SOLID;
     }
     // wheels get their own parts so stripping a bike's rider never strips its tyres
-    const isW = nm.startsWith('wheel'), isRider = bike && nm === 'rider';
+    const isW = isWheel, isRider = bike && nm === 'rider';
     const key = mat.uuid + (isW ? ':w' : isRider ? ':r' : '');
     if (!byMat.has(key)) byMat.set(key, { mat, gs: [], wheel: isW, isRider });
     byMat.get(key).gs.push({ g, nm });
@@ -133,10 +203,13 @@ function prepVehicle(node, fix = {}) {
     if (pt.wheel && real.length) {
       for (const { g, nm } of pt.gs) {
         const w = hubs.get(nm), count = g.attributes.position.count;
-        const wc = new Float32Array(count * 4);
+        // tyre = the wheel's outer radius (0: not part of a real wheel). The traffic shader treats
+        // everything beyond ~0.69 r from the hub (rims end at ~0.6 r) as rubber.
+        const wc = new Float32Array(count * 4), tyre = new Float32Array(count).fill(w ? w.r : 0);
         const hub = w ? [w.x, w.y, w.z, w.front ? 1 : 0] : [0, 0, 0, -1];
         for (let i = 0; i < count; i++) wc.set(hub, i * 4);
         g.setAttribute('wc', new THREE.BufferAttribute(wc, 4));
+        g.setAttribute('tyre', new THREE.BufferAttribute(tyre, 1));
       }
       pt.r = real.reduce((a, w) => a + w.r, 0) / real.length;
     }
@@ -155,12 +228,24 @@ function prepVehicle(node, fix = {}) {
 
 // Real Indian cars (Sketchfab CC-BY, re-exported with assets/models/cars/<Name>.glb)
 export const CARS = ['Scorpio', 'Bolero', 'Thar', 'Roxx', 'Fortuner', 'Creta', 'Baleno', 'Swift', 'Innova', 'Alto', 'Ertiga', 'Brezza', 'Auto', 'Erick', 'Truck', 'Bus'];
-const CAR_FIX = { Creta: { material_20: { map: null, color: new THREE.Color(0xd6dadc) } }, Thar: { aiStandardSurface37SG: { color: new THREE.Color(0x6a0a08), roughness: 0.15 } } };
+const CAR_FIX = {
+  // 'plastic' carries a baked seat-AO atlas whose UVs land on the roof and pillars as zebra stripes:
+  // the real Creta has a gloss-black roof and pillars.
+  Creta: { material_20: { map: null, color: new THREE.Color(0xd6dadc) }, plastic: { map: null, color: new THREE.Color(0x060607), roughness: 0.2, metalness: 0 } },
+  // LOD wheel rubber exported metal 1 (the hi model is already fixed)
+  // 11-14SG are the fog / indicator / repeater lamps: flat white diffuse reads as lit bulbs by day.
+  Thar: { aiStandardSurface37SG: { color: new THREE.Color(0x6a0a08), roughness: 0.15 }, aiStandardSurface38SG: { metalness: 0, roughness: 0.85, metalnessMap: null, roughnessMap: null },
+    ...Object.fromEntries([11, 12, 13, 14].map((n) => [`aiStandardSurface${n}SG`, { color: new THREE.Color(0xaeb2b4), roughness: 0.1, metalness: 0.65 }])) },
+  // three-wheelers: glossy enamelled sheet metal and painted steel rims, not plastic + mirror chrome
+  Auto: { auto_body: { roughness: 0.3, metalness: 0 }, auto_rim: { color: new THREE.Color(0x8d9195), roughness: 0.42, metalness: 0.55 } },
+  Erick: { erk_body: { roughness: 0.3, metalness: 0 }, erk_rim: { color: new THREE.Color(0x8d9195), roughness: 0.42, metalness: 0.55 } },
+};
 
 // Cars that have a separate full-detail model in assets/models/cars/hi/
 const HI = ['Thar', 'Roxx', 'Fortuner', 'Creta', 'Scorpio', 'Baleno', 'Swift', 'Innova', 'Alto', 'Ertiga', 'Brezza', 'Truck', 'Bus'];
 // Real car materials: clear-coated paint on the biggest painted surface, proper tinted glass, env reflections.
 const HI_GLASS = new THREE.MeshPhysicalMaterial({ ...glassOptions, clearcoat: 0.46, clearcoatRoughness: 0.16 });
+HI_GLASS.onBeforeCompile = glassPatch; HI_GLASS.customProgramCacheKey = () => 'car-glass-hi';
 function polishCar(node, hi = false) {
   const noPaint = /veh_(Auto|Erick|Truck|Bus)/.test(node.name);   // these keep their own livery
   // Known paint slots in the authored GLBs. Avoid scanning every triangle when a car streams in.
@@ -177,7 +262,8 @@ function polishCar(node, hi = false) {
     }
     if (isGlass(m)) { o.material = hi ? HI_GLASS : GLASS; return; }
     // The Dzire's sidewall texture is a white lettering mask: tyres read as toy wheels. Darken it to rubber.
-    if (/^sidewall/i.test(m.name) && !m.userData.rubber) { m.userData.rubber = true; m.color.setScalar(.11); m.roughness = .9; m.metalness = 0; }
+    if (/^sidewall/i.test(m.name) && !m.userData.rubber) { m.userData.rubber = m.userData.real = true; m.color.setScalar(.11); m.roughness = .9; m.metalness = 0; }
+    realMaterial(m);
     // Real-time transmission redraws the entire opaque world. Coloured lenses and
     // trim use their alpha, roughness and environment reflections in the driving view.
     if (m.transmission > 0) { m.transmission = 0; m.needsUpdate = true; }
@@ -204,7 +290,7 @@ export function loadHi(name) {
   if (!hasHighModel(name) || !A.veh[name]) return Promise.resolve();
   return _hiLoading[name] ||= loader.loadAsync(ROOT + `assets/models/cars/hi/${name}.glb`).then((g) => {
     const h = g.scene.getObjectByName('veh_' + name) || g.scene, fx = CAR_FIX[name] || {};
-    h.traverse((o) => { if (o.isMesh && fx[o.material.name]) Object.assign(o.material, fx[o.material.name]); });
+    h.traverse((o) => { if (o.isMesh && fx[o.material.name]) Object.assign(o.material, fx[o.material.name]).userData.real = true; });
     h.updateMatrixWorld(true);
     polishCar(h, true); A.veh[name].hi = h;
   }).catch((e) => { delete _hiLoading[name]; console.warn('hi', name, e); });

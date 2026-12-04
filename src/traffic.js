@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as C from './config.js';
 import { TYPES } from './vehicles.js';
 import { rng } from './geo.js';
-import { A, variantFor, lampGlowMat, occupants, seatedPerson, loadHi, hasHighModel } from './assets.js';
+import { A, variantFor, lampGlowMat, occupants, seatedPerson, loadHi, hasHighModel, solidPatch, tyrePatch } from './assets.js';
 import { PlayerVehicle } from './player.js';
 import { boxesOverlap, circleOBB, sameLevel, vehicleBox } from './collision.js';
 import { contactMaterial, vehicleCaster } from './vehicle-shadows.js';
@@ -198,9 +198,11 @@ function wheelMat(src) {
   if (_wheelMats.has(src)) return _wheelMats.get(src);
   const m = src.clone();
   m.onBeforeCompile = (sh) => {
+    if (src.userData.solid) solidPatch(sh);
+    tyrePatch(sh);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
-attribute vec4 wc; attribute vec2 wspin;
+attribute vec2 wspin;
 mat3 wrX(float a){ float c = cos(a), s = sin(a); return mat3(1., 0., 0., 0., c, s, 0., -s, c); }
 mat3 wrY(float a){ float c = cos(a), s = sin(a); return mat3(c, 0., -s, 0., 1., 0., s, 0., c); }`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>

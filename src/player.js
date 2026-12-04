@@ -71,6 +71,14 @@ export function bounds(x, z, r, world, foot, prevX, y) {
   return { x: nx - x, z: nz - z };
 }
 
+// Sprung mass per class: w = body natural frequency (rad/s), z = damping ratio, p / r = pitch / roll
+// per m/s² of longitudinal / lateral acceleration. Tall SUVs and autos lean more and settle slower.
+const SUSPENSION = {
+  hatch: { w: 10, z: .55, p: .0034, r: .0042 }, sedan: { w: 9.5, z: .55, p: .0036, r: .0046 },
+  suv: { w: 8, z: .5, p: .0044, r: .0062 }, auto: { w: 8.5, z: .45, p: .004, r: .0072 },
+  bus: { w: 6, z: .5, p: .003, r: .0058 }, truck: { w: 6, z: .5, p: .003, r: .0058 }, bike: { w: 12, z: .6, p: .0028, r: 0 },
+};
+
 // ---------- the drivable vehicle ----------
 export class PlayerVehicle {
   constructor(scene, type, variant, options = {}) {
@@ -88,7 +96,8 @@ export class PlayerVehicle {
     const wheelSet = new Set(vd.wheels.map((w) => w.node));
     const src = (detailed || vd.node).clone(true);
     src.position.set(0, 0, 0); src.rotation.set(0, 0, 0); src.scale.set(1, 1, 1); src.updateMatrixWorld(true);
-    this.headMat = new THREE.MeshStandardMaterial({ color: 0xaab1ae, roughness: .22, metalness: .48, emissive: 0xffe7c8 });
+    // lamp unit by day: clear lens over a chrome reflector, not a flat cream disc
+    this.headMat = new THREE.MeshStandardMaterial({ color: 0x9ea5a8, roughness: .1, metalness: .72, emissive: 0xffe7c8 });
     this.tailMat = new THREE.MeshStandardMaterial({ color: 0x801014, roughness: .21, metalness: .22, emissive: 0xff2a13 });
     const wheelObjs = [], silhouette = A.shadows.get(variant);
     src.traverse((o) => {
@@ -195,8 +204,12 @@ export class PlayerVehicle {
     const offRoad = Math.abs(this.x) > 12.8 && Math.abs(this.z) < C.ZEND - 30;
     const vmax = P.maxV * (offRoad ? 0.55 : 1);
     const pedal = throttle && !brake ? 1 : 0;
-    this.pedal = THREE.MathUtils.lerp(this.pedal, pedal, 1 - Math.exp(-dt * (pedal ? 5.4 : 9.0)));
-    this.steer = THREE.MathUtils.lerp(this.steer, steer, 1 - Math.exp(-dt * (steer ? 5.6 : 8.4)));
+    const mass = P.mass || 1;
+    this.pedal = THREE.MathUtils.lerp(this.pedal, pedal, 1 - Math.exp(-dt * (pedal ? 5.4 / Math.sqrt(mass) : 9.0)));
+    // steering weighs up with speed: quick to wind on when parking, calm and progressive on the highway;
+    // letting go, the castor self-centres it at the old rate
+    const steerRate = steer ? 5.6 / (1 + Math.abs(forward) / 28) : 8.4;
+    this.steer = THREE.MathUtils.lerp(this.steer, steer, 1 - Math.exp(-dt * steerRate));
     this.reverseTime = brake && forward < 0.25 ? this.reverseTime + dt : 0;
     const reversing = brake && this.reverseTime > 0.23 && forward < 0.25;
     let accel = 0;
@@ -213,8 +226,10 @@ export class PlayerVehicle {
     const maxTurn = P.steer / (1 + (Math.abs(speed) / 12) ** 1.55);
     this.steerAngle = this.steer * maxTurn;
     const grip = offRoad ? 0.65 : 1;
+    // tyre limit (lateral m/s²): past it the car runs wide (understeer) instead of turning harder
+    const latLimit = 8.2 * grip * Math.min(1.05, P.grip / 11);
     const yawRate = THREE.MathUtils.clamp(speed * Math.tan(this.steerAngle) / this.wheelbase,
-      -7.8 * grip / Math.max(2, Math.abs(speed)), 7.8 * grip / Math.max(2, Math.abs(speed)));
+      -latLimit / Math.max(2, Math.abs(speed)), latLimit / Math.max(2, Math.abs(speed)));
     const midYaw = this.yaw + (yawRate + this.spin) * dt * 0.5;
     this.yaw += (yawRate + this.spin) * dt;
     this.spin *= Math.exp(-dt * 5.5);
@@ -240,8 +255,15 @@ export class PlayerVehicle {
     const height = THREE.MathUtils.lerp(rearY, frontY, -this.backAxle / this.wheelbase);
     this.y = THREE.MathUtils.lerp(this.y, height, 1 - Math.exp(-dt * 16));
     this.slope = THREE.MathUtils.lerp(this.slope || 0, -Math.atan2(frontY - rearY, this.wheelbase), 1 - Math.exp(-dt * 14));
-    this.pitch = THREE.MathUtils.lerp(this.pitch, -accel * 0.0038, 1 - Math.exp(-dt * 8));
-    this.roll = THREE.MathUtils.lerp(this.roll, -yawRate * speed * 0.005, 1 - Math.exp(-dt * 7));
+    // Weight transfer on a sprung body: the nose dives under braking and squats on throttle, the body
+    // leans out of corners, then overshoots a touch and settles on its dampers.
+    const S = SUSPENSION[this.type] || SUSPENSION.sedan, h = Math.min(dt, 0.05);
+    const aLong = THREE.MathUtils.clamp((this.vf - forward) / dt, -11, 8);
+    const aLat = THREE.MathUtils.clamp(yawRate * this.vf, -10, 10);
+    const k = S.w * S.w, c = 2 * S.z * S.w;
+    this.pitchV = (this.pitchV || 0) + ((-aLong * S.p - this.pitch) * k - (this.pitchV || 0) * c) * h;
+    this.rollV = (this.rollV || 0) + ((-aLat * S.r - this.roll) * k - (this.rollV || 0) * c) * h;
+    this.pitch += this.pitchV * h; this.roll += this.rollV * h;
     if (isBike) this.lean = THREE.MathUtils.lerp(this.lean, -Math.atan(yawRate * Math.abs(speed) / 9.81), 1 - Math.exp(-dt * 7));
     this.render(dt, night);
   }
