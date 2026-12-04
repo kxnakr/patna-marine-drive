@@ -131,7 +131,7 @@ applyNight(night);
 
 // ---------- player ----------
 const parked = [];   // vehicles the player owns (driven one included)
-const startVar = A.veh[Q.get('car')] ? Q.get('car') : 'Thar';
+const startVar = A.veh[Q.get('car')] ? Q.get('car') : 'ScorpioS11';
 let car = new PlayerVehicle(scene, Object.keys(VARIANTS).find((k) => VARIANTS[k].includes(startVar)) || 'suv', startVar, { detailed: !quality.low });
 const defaultZ = Q.get('cam') === 'drone' ? -1374 : -892;
 const requestedZ = Q.has('z') ? Number(Q.get('z')) : defaultZ;

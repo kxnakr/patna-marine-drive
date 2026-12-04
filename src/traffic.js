@@ -279,7 +279,7 @@ export class Traffic {
       const near = this.batch(scene, vd, list.length, true);
       list.forEach((v) => {
         v.renderNear = near;
-        v.pcol = paintColor();
+        v.pcol = vd.paint ? vd.paint.clone() : paintColor();
         v.wr = vd.parts.find((q) => q.r)?.r || 0.32;
         v.wrot = 0;
         const distant = !v.parked && A.veh[DISTANT[v.type]];
