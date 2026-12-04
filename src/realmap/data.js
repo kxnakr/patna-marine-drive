@@ -1,0 +1,126 @@
+// Loads the baked OSM corridor (assets/osm/, built by tools/osm/build.mjs) and answers spatial
+// questions about the real JP Ganga Path. Frame: x = metres north (Ganga side), z = metres east, y up.
+const BASE = new URL('../../assets/osm/', import.meta.url).href;
+
+export const EMB = 10;            // road deck / embankment top above the city ground
+export const GROUND = -EMB;       // city ground level
+export const WATER_Y = -EMB - 0.7;
+// one carriageway, measured from the OSM centreline (between the two lanes), + = away from the median
+export const CW_IN = -3.9, CW_OUT = 7.1;   // matches the 11 m road texture (u = 0 at the median edge)
+export const LANES = [-1.85, 1.85];         // fast lane by the median, slow lane outside
+export const PARAPET = CW_OUT + 0.35;
+
+async function json(name) { const r = await fetch(BASE + name); if (!r.ok) throw new Error('missing ' + name); return r.json(); }
+async function image(name) {
+  const img = new Image(); img.src = BASE + name; await img.decode();
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, img.width, img.height).data, out = new Uint8Array(img.width * img.height);
+  for (let i = 0; i < out.length; i++) out[i] = d[i * 4];
+  return { w: img.width, h: img.height, data: out };
+}
+
+export async function loadOSM() {
+  const [road, buildings, streets, poi, bridges, land, landImg] = await Promise.all([
+    json('road.json'), json('buildings.json'), json('streets.json'), json('poi.json'), json('bridges.json'), json('land.json'), image('land.png'),
+  ]);
+  return { road, buildings: buildings.b, streets: streets.s, poi, bridges: bridges.bridges, land: { ...land, img: landImg } };
+}
+
+// ---------------------------------------------------------------- carriageways
+// A carriageway: samples every ~4 m with tangent, outward normal (away from the other carriageway),
+// half-gap to the other carriageway and bridge flag.
+export class Carriageway {
+  constructor(src, dir) {
+    const n = src.x.length;
+    this.dir = dir; this.n = n;
+    this.x = Float64Array.from(src.x); this.z = Float64Array.from(src.z);
+    this.b = Uint8Array.from(src.b);
+    this.s = new Float64Array(n); this.tx = new Float64Array(n); this.tz = new Float64Array(n);
+    this.nx = new Float64Array(n); this.nz = new Float64Array(n); this.gap = new Float64Array(n);
+    for (let i = 1; i < n; i++) this.s[i] = this.s[i - 1] + Math.hypot(this.x[i] - this.x[i - 1], this.z[i] - this.z[i - 1]);
+    this.len = this.s[n - 1];
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2);
+      const dx = this.x[b] - this.x[a], dz = this.z[b] - this.z[a], L = Math.hypot(dx, dz) || 1;
+      this.tx[i] = dx / L; this.tz[i] = dz / L;
+    }
+  }
+  // outward = side away from `other`; gap = half distance between the centrelines
+  pair(other, index) {
+    let flips = 0;
+    for (let i = 0; i < this.n; i++) {
+      // left normal of the tangent in (x, z): heading +z, left is +x (north)
+      let nx = this.tz[i], nz = -this.tx[i];
+      // in the horizontal plane with x = north, z = east, "left" of a heading (tx, tz) is (tz, -tx)
+      const j = index.nearestOn(other, this.x[i], this.z[i]);
+      const dx = other.x[j] - this.x[i], dz = other.z[j] - this.z[i], d = Math.hypot(dx, dz);
+      if (dx * nx + dz * nz > 0) { nx = -nx; nz = -nz; flips++; }
+      this.nx[i] = nx; this.nz[i] = nz; this.gap[i] = d / 2;
+    }
+    // smooth the gap so the median edge does not jitter
+    const g = Float64Array.from(this.gap);
+    for (let i = 0; i < this.n; i++) { let s = 0, c = 0; for (let k = -6; k <= 6; k++) { const j = i + k; if (j < 0 || j >= this.n) continue; s += g[j]; c++; } this.gap[i] = s / c; }
+    return flips;
+  }
+  at(i, off, out = {}) { out.x = this.x[i] + this.nx[i] * off; out.z = this.z[i] + this.nz[i] * off; return out; }
+}
+
+// Uniform grid over the samples of both carriageways for nearest-sample queries.
+export class RoadIndex {
+  constructor(cws, cell = 24) {
+    this.cws = cws; this.cell = cell; this.map = new Map();
+    cws.forEach((c, ci) => { for (let i = 0; i < c.n; i++) this._add(c.x[i], c.z[i], ci, i); });
+  }
+  _key(ix, iz) { return ix * 100003 + iz; }
+  _add(x, z, ci, i) { const k = this._key(Math.floor(x / this.cell), Math.floor(z / this.cell)); let a = this.map.get(k); if (!a) this.map.set(k, a = []); a.push(ci, i); }
+  // nearest sample of carriageway `c` to (x, z) (brute force once at load, cheap enough per sample with the grid)
+  nearestOn(c, x, z) {
+    const ci = this.cws.indexOf(c);
+    for (let R = 1; R < 40; R *= 2) {
+      const r = this.query(x, z, R * this.cell, ci);
+      if (r) return r.i;
+    }
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < c.n; i++) { const d = (c.x[i] - x) ** 2 + (c.z[i] - z) ** 2; if (d < bd) { bd = d; best = i; } }
+    return best;
+  }
+  // nearest sample (optionally only of carriageway `only`) within radius; returns { c, ci, i, d, u, along }
+  query(x, z, radius = 40, only = -1, out = {}) {
+    const cs = this.cell, r = Math.ceil(radius / cs), ix = Math.floor(x / cs), iz = Math.floor(z / cs);
+    let bd = radius * radius, bc = -1, bi = -1;
+    for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) {
+      const list = this.map.get(this._key(ix + a, iz + b)); if (!list) continue;
+      for (let k = 0; k < list.length; k += 2) {
+        const ci = list[k]; if (only >= 0 && ci !== only) continue;
+        const c = this.cws[ci], i = list[k + 1], d = (c.x[i] - x) ** 2 + (c.z[i] - z) ** 2;
+        if (d < bd) { bd = d; bc = ci; bi = i; }
+      }
+    }
+    if (bc < 0) return null;
+    const c = this.cws[bc], dx = x - c.x[bi], dz = z - c.z[bi];
+    out.c = c; out.ci = bc; out.i = bi; out.d = Math.sqrt(bd);
+    out.u = dx * c.nx[bi] + dz * c.nz[bi];          // lateral, + outward
+    out.along = dx * c.tx[bi] + dz * c.tz[bi];       // along the travel direction
+    return out;
+  }
+}
+
+// ---------------------------------------------------------------- land raster
+export class Land {
+  constructor(L) { Object.assign(this, L); this.data = L.img.data; }
+  classAt(x, z) {
+    const col = Math.floor((z - this.z0) / this.cell), row = this.h - 1 - Math.floor((x - this.x0) / this.cell);
+    if (col < 0 || row < 0 || col >= this.w || row >= this.h) return 0;
+    return this.data[row * this.w + col];
+  }
+  // fraction of water cells around a point (r cells each way)
+  waterFrac(x, z, r = 1) {
+    let w = 0, n = 0;
+    for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) { n++; if (this.classAt(x + a * this.cell, z + b * this.cell) === 1) w++; }
+    return w / n;
+  }
+}
+
+// decode the decimetre delta rings/lines
+export function ring(flat) { const out = []; let x = 0, z = 0; for (let i = 0; i < flat.length; i += 2) { x += flat[i]; z += flat[i + 1]; out.push([x / 10, z / 10]); } return out; }

@@ -1,0 +1,418 @@
+// Real-scale JP Ganga Path world (?map=real). Built from OpenStreetMap (assets/osm/, see tools/osm/).
+// Returns the same interface as world.js buildWorld so player.js / main.js work unchanged:
+//   addOBB, near, grid, obbs, circles, parked, lampPos, stallSpots, deckAt, heightAt, groundAt,
+//   setNight, setLight, update, treeFocus, updateScenery
+// plus real-map extras: bounds, offRoad, zoneAt, spawn, resetPose, drawMinimap, lanePaths, osm.
+import * as THREE from 'three';
+import { A, pbrTop } from '../assets.js';
+import * as TX from '../tex.js';
+import { rng } from '../geo.js';
+import { loadOSM, Carriageway, RoadIndex, Land, EMB, GROUND, CW_IN, CW_OUT, PARAPET, LANES, ring } from './data.js';
+import { Tiles, Streamer } from './batch.js';
+import { buildRoad, buildLamps } from './road.js';
+import { decodeBuildings, decodeStreets, buildStreets, infill, buildBuildings, buildTanks, placeSigns, buildSignMeshes, SpatialGrid, shopTextures } from './city.js';
+import { Terrain, landTexture, buildWater, buildGhats, ghatHeight } from './terrain.js';
+import { buildLanePaths } from './lanes.js';
+import { buildTrees } from './trees.js';
+import { decodeLinks, LinkIndex, buildLinks } from './links.js';
+
+const MEDIAN_MAX = 14;
+
+export async function buildRealWorld(scene, quality = {}, opts = {}) {
+  const t0 = performance.now();
+  const osm = await loadOSM();
+  const R = rng(20251204);
+  const W = { real: true, osm, obbs: [], grid: new Map(), circles: [], parked: [], nightSet: [], tick: [], lampPos: [], stallSpots: [], vendorSteam: [] };
+  const onNight = (f) => W.nightSet.push(f);
+  const add = (m) => { scene.add(m); return m; };
+  const stream = new Streamer();
+  const stats = W.stats = {};
+
+  // ---------- road model ----------
+  const eb = new Carriageway(osm.road.eb, 1), wb = new Carriageway(osm.road.wb, -1);
+  const cws = [eb, wb];
+  const index = new RoadIndex(cws);
+  eb.pair(wb, index); wb.pair(eb, index);
+  W.cws = cws; W.index = index;
+  let xr = [1e9, -1e9], zr = [1e9, -1e9];
+  for (const c of cws) for (let i = 0; i < c.n; i++) { xr[0] = Math.min(xr[0], c.x[i]); xr[1] = Math.max(xr[1], c.x[i]); zr[0] = Math.min(zr[0], c.z[i]); zr[1] = Math.max(zr[1], c.z[i]); }
+  index.xRange = [xr[0] - 700, xr[1] + 700]; index.zRange = [zr[0] - 700, zr[1] + 700];
+  // turnaround pads at both ends (west: Digha, east: Kacchi Dargah), just beyond the carriageway ends
+  const pad = (ax, az, bx, bz, fx, fz) => ({ x: (ax + bx) / 2 + fx * 14, z: (az + bz) / 2 + fz * 14, r: 27 });
+  const pads = W.pads = [
+    pad(eb.x[0], eb.z[0], wb.x[wb.n - 1], wb.z[wb.n - 1], -eb.tx[0], -eb.tz[0]),
+    pad(eb.x[eb.n - 1], eb.z[eb.n - 1], wb.x[0], wb.z[0], eb.tx[eb.n - 1], eb.tz[eb.n - 1]),
+  ];
+  // the river side is +x of the eastbound carriageway's outward normal
+  const citySide = (q) => (q.ci === 0 ? 1 : -1) * Math.sign(q.u) < 0;
+
+  // ---------- materials ----------
+  const roadMat = pbrTop(new THREE.MeshStandardMaterial({ map: A.tex.roadside.roadTexture, roughness: 0.82 }), A.tex.asphalt, 4.4, { asphalt: true, nor: .31, rough: .88 });
+  const concMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), A.tex.concrete, 3, { k: 0.5, nor: 0.4, wall: true });
+  const medianMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), A.tex.grass, 2.5, { k: 0.8 });
+  const slopeMat = pbrTop(new THREE.MeshStandardMaterial({ color: 0x9a9670, roughness: 1 }), A.tex.grass, 4, { k: 0.85, nor: 0.6 });
+  const facade = TX.facadeTextures();
+  const bldMat = new THREE.MeshStandardMaterial({ map: facade.map, vertexColors: true, roughness: 0.92, emissive: 0xffffff, emissiveMap: facade.emissive, emissiveIntensity: 0 });
+  onNight((n) => { bldMat.emissiveIntensity = n * 0.85; });
+  const streetMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), A.tex.asphalt, 5, { k: 0.75, nor: 0.4, rough: 0.8 });
+  const ghatMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.concrete, 2, { k: 0.5, nor: 0.5 });
+  const headMat = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffe3b0, emissiveIntensity: 0 });
+  onNight((n) => { headMat.emissiveIntensity = 0.2 + n * 3; });
+
+  // ---------- road ----------
+  const { tiles: roadTiles, lamps } = buildRoad(cws, null, 500);
+  const roadMeshes = roadTiles.meshes({ road: roadMat, conc: concMat, median: medianMat, slope: slopeMat }, { shadow: { conc: true } });
+  for (const m of roadMeshes) { add(m); stream.add(m, 2600); }
+  for (const p of pads) {
+    const disc = new THREE.CircleGeometry(p.r, 48); disc.rotateX(-Math.PI / 2); disc.translate(p.x, 0.03, p.z);
+    add(new THREE.Mesh(disc, pbrTop(new THREE.MeshStandardMaterial({ color: 0x55565a, roughness: 0.85 }), A.tex.asphalt, 5, { k: 0.8 })));
+    const skirt = new THREE.CylinderGeometry(p.r, p.r + 6, EMB, 48, 1, true); skirt.translate(p.x, -EMB / 2, p.z);
+    add(new THREE.Mesh(skirt, slopeMat));
+    const isl = new THREE.CylinderGeometry(7, 7, 0.3, 32); isl.translate(p.x, 0.15, p.z);
+    add(new THREE.Mesh(isl, medianMat)); W.circles.push({ x: p.x, z: p.z, r: 7.2 });
+  }
+  const L = buildLamps(lamps, headMat);
+  L.meshes.forEach(add); W.lampPos = L.lampPos;
+  { // warm light pools on the carriageways under each lamp head (additive decals, night only)
+    const g = new THREE.PlaneGeometry(13, 17); g.rotateX(-Math.PI / 2);
+    const m = new THREE.MeshBasicMaterial({ map: TX.glowTexture(), color: 0xffc98a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const heads = lamps.flatMap((l) => (l.double ? [1, -1] : [1]).map((s) => [l.x + l.nx * 2.6 * s, l.y, l.z + l.nz * 2.6 * s, l.yaw]));
+    const im = new THREE.InstancedMesh(g, m, heads.length), o = new THREE.Object3D();
+    heads.forEach(([x, y, z, yaw], i) => { o.position.set(x, 0.06, z); o.rotation.set(0, yaw, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
+    im.frustumCulled = false; im.renderOrder = 2; add(im);
+    onNight((n) => { m.opacity = n * 0.5; im.visible = n > 0.03; });
+  }
+  stats.lamps = lamps.length;
+
+  // ---------- terrain + water ----------
+  const land = new Land(osm.land);
+  const terrain = new Terrain(land, 20);
+  const groundMat = pbrTop(new THREE.MeshStandardMaterial({ map: landTexture(osm.land.img), roughness: 1 }), A.tex.grass, 5, { k: 0.55, nor: 0.5 });
+  const keepTile = (x, z) => { const q = index.query(x, z, 3200); return !!q; };
+  const groundMeshes = terrain.meshes(groundMat, 1000, keepTile);
+  for (const m of groundMeshes) { add(m); stream.add(m, 3200); }
+  const water = buildWater(osm.land, A.tex.roadside.waterNormal);
+  add(water.mesh);
+  W.water = water.mesh.material;
+  W.setLight = (n, g, dir) => { water.daylight.value = 1 - n; water.sunset.value = g; water.sun.value.copy(dir); };
+
+  // ---------- city ----------
+  const streets = decodeStreets(osm.streets);
+  // Microsoft detections inside the river polygon are boats / sand-bar huts that fall in the water: drop them
+  const osmB = decodeBuildings(osm.buildings).filter((b, k) => osm.buildings[k][2] < 2 || land.classAt(b.pts[0][0], b.pts[0][1]) !== 1);
+  const cityT = new Tiles(500);
+  buildStreets(streets, cityT, (x, z) => terrain.at(x, z));
+  // with the Microsoft footprints in the data the real fabric is complete: infill only on request (?fill=1)
+  const hasMS = osm.buildings.some((r) => r[2] >= 2);
+  const fill = opts.infill === false || (hasMS && !opts.forceInfill) ? [] : infill({ buildings: osmB, streets, land, road: index, R, citySide });
+  const streetGrid = new SpatialGrid(60);
+  for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; streetGrid.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz]); }
+  // add the Ganga Path itself so roadside shops face it
+  for (const c of cws) for (let i = 0; i + 4 < c.n; i += 4) streetGrid.addBox(Math.min(c.x[i], c.x[i + 4]), Math.min(c.z[i], c.z[i + 4]), Math.max(c.x[i], c.x[i + 4]), Math.max(c.z[i], c.z[i + 4]), [c.x[i], c.z[i], c.x[i + 4], c.z[i + 4]]);
+  const { signs, extra } = placeSigns(osm.poi.pois, [...osmB, ...fill], streetGrid, R);
+  const allB = [...osmB, ...fill, ...extra];
+  const tanks = buildBuildings(allB, cityT, R, (x, z) => terrain.at(x, z));
+  const ghatT = new Tiles(500);
+  const ghatZones = buildGhats(osm.poi.ghats, land, terrain, ghatT);
+  const shopTex = shopTextures();
+  const shopMat = new THREE.MeshStandardMaterial({ map: shopTex.map, roughness: 0.8, emissive: 0xffffff, emissiveMap: shopTex.emissive, emissiveIntensity: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  onNight((n) => { shopMat.emissiveIntensity = n * 1.1; });
+  const cityMeshes = [...cityT.meshes({ bld: bldMat, street: streetMat, shop: shopMat }, { shadow: { bld: true } }), ...ghatT.meshes({ ghat: ghatMat })];
+  for (const m of cityMeshes) { add(m); stream.add(m, m.material === streetMat ? 1400 : 2400); }
+  const tankMesh = add(buildTanks(tanks));
+  const signMeshes = buildSignMeshes(signs);
+  for (const m of signMeshes) { add(m); onNight((n) => { m.material.emissiveIntensity = n * 0.55; }); }
+  Object.assign(stats, { osmBuildings: osmB.length, infill: fill.length, poiShops: extra.length, signs: signs.length, tanks: tanks.length, streets: streets.length, ghats: ghatZones.length });
+
+  // ---------- junction ramps ----------
+  const links = decodeLinks(osm.road.links || [], (x, z) => terrain.at(x, z));
+  const linkIndex = new LinkIndex(links);
+  const linkT = new Tiles(500);
+  buildLinks(links, linkT, (x, z) => terrain.at(x, z));
+  const linkMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.asphalt, 5, { k: 0.8, nor: 0.4 });
+  for (const m of linkT.meshes({ link: linkMat, conc: concMat }, { shadow: { conc: true } })) { add(m); stream.add(m, 2400); }
+  stats.ramps = links.length;
+  const sGridQ = new SpatialGrid(50);
+  for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; sGridQ.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz, s.cls]); }
+
+  // ---------- trees (parks, maidans, along streets, roadside) ----------
+  const trees = buildTrees({ land, streets, index, citySide, occupiedBy: allB, R, quality });
+  if (trees) { add(trees.mesh); stats.trees = trees.count; }
+
+  // ---------- named bridges (visual only): JP Setu, Gandhi Setu, Atal Path, rail bridges ----------
+  {
+    const T = new Tiles(1000), col = new THREE.Color(0xa7a29a), dark = new THREE.Color(0x6f6c68);
+    for (const b of osm.bridges) {
+      const p = []; for (let i = 0; i < b.p.length; i += 2) p.push([b.p[i], b.p[i + 1]]);
+      // a bridge that crosses the Ganga Path passes over it
+      const crosses = p.some(([x, z]) => { const r = index.query(x, z, 30); return r && Math.abs(r.u) < 12; });
+      const hw = b.k === 'rail' ? 3.2 : b.oneway ? 5.2 : 8.5, y = crosses ? 9 : b.k === 'rail' ? -1.5 : 0.5;
+      for (let i = 0; i + 1 < p.length; i++) {
+        const [ax, az] = p[i], [bx, bz] = p[i + 1], Lg = Math.hypot(bx - ax, bz - az); if (Lg < 1) continue;
+        // skip pieces that sit on the Ganga Path itself
+        const q = index.query((ax + bx) / 2, (az + bz) / 2, 12); if (!crosses && q && Math.abs(q.u) < 9) continue;
+        const nx = -(bz - az) / Lg * hw, nz = (bx - ax) / Lg * hw, B = T.get(ax, az, 'br');
+        B.quad([ax + nx, y, az + nz], [ax - nx, y, az - nz], [bx - nx, y, bz - nz], [bx + nx, y, bz + nz], [0, 1, 0], null, col);
+        for (const s of [1, -1]) B.quad([ax + nx * s, y + 1.1, az + nz * s], [bx + nx * s, y + 1.1, bz + nz * s], [bx + nx * s, y - 2.2, bz + nz * s], [ax + nx * s, y - 2.2, az + nz * s], [nx * s, 0, nz * s], null, dark);
+        B.quad([ax + nx, y - 2.2, az + nz], [ax - nx, y - 2.2, az - nz], [bx - nx, y - 2.2, bz - nz], [bx + nx, y - 2.2, bz + nz], [0, -1, 0], null, dark);
+        for (let s = 0; s < Lg; s += 45) {
+          const t = s / Lg, px = ax + (bx - ax) * t, pz = az + (bz - az) * t, g = terrain.at(px, pz);
+          const ux = (bx - ax) / Lg, uz = (bz - az) / Lg, w = hw * 0.55;
+          for (const side of [1, -1]) {
+            const cx = px + nx / hw * w * side, cz = pz + nz / hw * w * side;
+            const ax_ = nx / hw * 0.7, az_ = nz / hw * 0.7;   // 1.4 m square column
+            for (const [ox, oz, wx, wz] of [[ax_, az_, ux * 0.7, uz * 0.7], [-ax_, -az_, ux * 0.7, uz * 0.7], [ux * 0.7, uz * 0.7, ax_, az_], [-ux * 0.7, -uz * 0.7, ax_, az_]])
+              B.quad([cx + ox - wx, g - 3, cz + oz - wz], [cx + ox + wx, g - 3, cz + oz + wz], [cx + ox + wx, y - 2.2, cz + oz + wz], [cx + ox - wx, y - 2.2, cz + oz - wz], [ox, 0, oz], null, dark);
+          }
+        }
+      }
+    }
+    for (const m of T.meshes({ br: concMat })) { add(m); stream.add(m, 3500); }
+  }
+
+  // ---------- queries ----------
+  // Two levels: the deck (Ganga Path, pads, ramps) around y = 0 and the city ground around y = -10.
+  // Ramps (OSM motorway_link) connect them at the real junctions.
+  const q = {}, lq = {};
+  const onPad = (x, z, pad = 0) => pads.find((p) => Math.hypot(x - p.x, z - p.z) < p.r + pad);
+  W.deckAt = (x, z) => {
+    const r = index.query(x, z, 30, -1, q);
+    if (!r || r.c.b[r.i] !== 1) return onPad(x, z) && r && r.c.b[r.i] === 1 ? 0 : null;
+    const lo = r.c.gap[r.i] > MEDIAN_MAX ? CW_IN - 0.6 : -r.c.gap[r.i] - 0.3;
+    if (r.u < lo || r.u > PARAPET + 0.2) return null;
+    return r.u < CW_IN && r.c.gap[r.i] <= MEDIAN_MAX ? 0.22 : 0;
+  };
+  W.groundAt = (x, z) => {
+    if (onPad(x, z)) return 0;
+    const r = index.query(x, z, 36, -1, q);
+    if (r && r.c.b[r.i] !== 1) {
+      const gap = r.c.gap[r.i], sep = gap > MEDIAN_MAX;
+      const lo = sep ? CW_IN - 0.5 : -gap - 0.3;
+      if (r.u >= lo && r.u <= PARAPET + 0.15) return r.u < CW_IN && !sep ? 0.22 : 0;
+      const t = r.u > 0 ? (r.u - PARAPET - 0.15) / (EMB * 2) : (lo - r.u) / (EMB * 2);
+      if (t < 1) { const g = terrain.at(x, z); return Math.max(g, -0.4 - t * (EMB - 0.1)); }
+    }
+    const gh = ghatHeight(ghatZones, x, z); if (gh !== null) return gh;
+    return terrain.at(x, z);
+  };
+  W.heightAt = (x, z, y) => {
+    if (y !== undefined) {
+      const l = linkIndex.query(x, z, y, lq); if (l && l.d < l.hw + 0.4) return l.y;
+      const d = W.deckAt(x, z); if (d !== null && y > d - 2.5) return d;
+    }
+    return W.groundAt(x, z);
+  };
+  // buildings are solid at street level
+  const bColl = new SpatialGrid(40);
+  for (const b of allB) { let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const [x, z] of b.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); } bColl.addBox(x0, z0, x1, z1, b); }
+  const pushOutOfBuildings = (x, z, r) => {
+    let px = 0, pz = 0;
+    for (const b of bColl.around(x, z, r + 1)) {
+      const pts = b.pts, n = pts.length;
+      let inside = false, bd = 1e9, bx = 0, bz = 0;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const [xi, zi] = pts[i], [xj, zj] = pts[j];
+        if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+        const dx = xi - xj, dz = zi - zj, t = Math.max(0, Math.min(1, ((x - xj) * dx + (z - zj) * dz) / (dx * dx + dz * dz || 1)));
+        const cx = xj + dx * t, cz = zj + dz * t, d = Math.hypot(x - cx, z - cz);
+        if (d < bd) { bd = d; bx = cx; bz = cz; }
+      }
+      if (!inside && bd >= r) continue;
+      const nx = (x - bx) / (bd || 1), nz = (z - bz) / (bd || 1), k = inside ? -(bd + r) : r - bd;
+      px += nx * k; pz += nz * k; x += nx * k; z += nz * k;
+    }
+    return px || pz ? { x: px, z: pz } : null;
+  };
+  const bq = {};
+  const deckBounds = (x, z, r, foot) => {
+    if (onPad(x, z, -r - 0.4)) return null;
+    const s = index.query(x, z, 90, -1, bq);
+    if (!s) {
+      const f = index.query(x, z, 3000, -1, bq); if (!f) return null;
+      const c = f.c; return { x: c.x[f.i] - x, z: c.z[f.i] - z };
+    }
+    const c = s.c, i = s.i, gap = c.gap[i];
+    const hi = (foot ? PARAPET - 0.05 : CW_OUT - 0.15) - r;
+    const lo = gap > MEDIAN_MAX ? CW_IN - (foot ? 0.1 : -0.25) + r : foot ? -gap : (gap > -CW_IN + 0.25 ? CW_IN + 0.25 + r : -1e9);
+    let du = 0;
+    if (s.u > hi) du = hi - s.u; else if (s.u < lo) du = lo - s.u;
+    let px = c.nx[i] * du, pz = c.nz[i] * du;
+    const atEnd = (i === 0 && s.along < 0) || (i === c.n - 1 && s.along > 0);
+    if (atEnd && !onPad(x, z, 2)) { px -= c.tx[i] * s.along; pz -= c.tz[i] * s.along; }
+    if (!px && !pz) return null;
+    for (const p of pads) {
+      const d = Math.hypot(x - p.x, z - p.z), lim = p.r - r - 0.4;
+      if (d < lim + 6) { const k = lim / d; const qx = p.x + (x - p.x) * k - x, qz = p.z + (z - p.z) * k - z; if (Math.hypot(qx, qz) < Math.hypot(px, pz)) return { x: qx, z: qz }; }
+    }
+    return { x: px, z: pz };
+  };
+  W.bounds = (x, z, r, foot, prevX, y = 0) => {
+    const deck = y > -4;
+    const db = deck ? deckBounds(x, z, r, foot) : null;
+    if (deck && !db) return null;                       // on the Ganga Path corridor
+    // on a ramp: stay between its parapets
+    const l = linkIndex.query(x, z, y, lq);
+    if (l && l.d < l.hw + 1.5) {
+      const lim = l.hw - r - 0.1;
+      if (l.d <= lim) return null;
+      if (l.y - terrain.at(x, z) > 1.2) { const k = lim / l.d; return { x: l.px + (x - l.px) * k - x, z: l.pz + (z - l.pz) * k - z }; }
+      if (!deck) return pushOutOfBuildings(x, z, r);
+    }
+    if (deck) return db;
+    // street level: anywhere on land, buildings are solid, the river is not drivable
+    if (land.classAt(x, z) === 1 && terrain.at(x, z) < GROUND - 1.2) {
+      for (let a = 0; a < 8; a++) for (const d of [4, 8, 14]) {
+        const ax = x + Math.cos(a * Math.PI / 4) * d, az = z + Math.sin(a * Math.PI / 4) * d;
+        if (terrain.at(ax, az) > GROUND - 0.6) return { x: (ax - x) * 0.5, z: (az - z) * 0.5 };
+      }
+    }
+    return pushOutOfBuildings(x, z, r);
+  };
+  const sq = new Set();
+  W.offRoad = (x, z) => {
+    if (index.query(x, z, 10, -1, bq)) return false;
+    if (linkIndex.query(x, z, undefined, lq)?.d < 6) return false;
+    sq.clear();
+    for (const [ax, az, bx, bz, cls] of sGridQ.around(x, z, 8, sq)) {
+      const dx = bx - ax, dz = bz - az, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      if (Math.hypot(x - ax - dx * t, z - az - dz * t) < [13, 10, 8, 6, 4.5, 3][cls] / 2 + 1) return false;
+    }
+    return true;
+  };
+
+  // ---------- OBBs (fx / props); buildings are off the drivable corridor ----------
+  W.addOBB = (x, z, hw, hl, yaw = 0) => {
+    const o = { x, z, hw, hl, c: Math.cos(yaw), s: Math.sin(yaw) };
+    const r = Math.abs(o.s) * hw + Math.abs(o.c) * hl + 8;
+    for (let k = Math.floor((z - r) / 20); k <= Math.floor((z + r) / 20); k++) { if (!W.grid.has(k)) W.grid.set(k, []); W.grid.get(k).push(o); }
+    W.obbs.push(o); return o;
+  };
+  W.near = (z) => W.grid.get(Math.floor(z / 20)) || [];
+
+  // ---------- zones: real ghats and neighbourhoods ----------
+  const places = osm.poi.places.filter((p) => /suburb|neighbourhood|quarter|locality/.test(p.k));
+  const ghatNames = osm.poi.ghats;
+  // well-known landmarks name the area around them (markets, maidans, hospitals, colleges)
+  const landmarks = osm.poi.pois.filter((p) => /market|maidan|chowk|hospital|college|university|park|stadium|mandir|masjid|gurudwara|church/i.test(p.n) && p.n.length < 34);
+  W.zoneAt = (z, x) => {
+    let gb = null, gd = 420;
+    for (const g of ghatNames) { const d = Math.hypot(g.x - x, g.z - z); if (d < gd) { gd = d; gb = g; } }
+    if (gb) return gb.n;
+    let lb = null, ld = 450;
+    for (const p of landmarks) { const d = Math.hypot(p.x - x, p.z - z); if (d < ld) { ld = d; lb = p; } }
+    if (lb) return lb.n;
+    let pb = null, pd = 2600;
+    for (const p of places) { const d = Math.hypot(p.x - x, p.z - z); if (d < pd) { pd = d; pb = p; } }
+    return pb ? pb.n : 'JP Ganga Path';
+  };
+
+  // ---------- spawning ----------
+  const findNamed = (name) => {
+    const n = name.toLowerCase();
+    return [...ghatNames, ...places, ...osm.poi.pois].find((p) => p.n.toLowerCase().includes(n));
+  };
+  W.poseAt = (x, z, lane = 1, shoulder = 0) => {
+    const r = index.query(x, z, 5000, 0, {}) || index.query(x, z, 50000, -1, {});
+    const c = r.c, i = Math.max(4, Math.min(c.n - 5, r.i));
+    const off = LANES[lane] + shoulder;
+    return { x: c.x[i] + c.nx[i] * off, z: c.z[i] + c.nz[i] * off, yaw: Math.atan2(c.tx[i], c.tz[i]) };
+  };
+  W.spawn = (params) => {
+    const at = params.get('at'), s = Number(params.get('s'));
+    if (Number.isFinite(s) && params.has('s')) { const i = Math.max(4, Math.min(eb.n - 5, Math.round(s / (eb.len / eb.n)))); return W.poseAt(eb.x[i], eb.z[i], 1, 3.1); }
+    const p = at && findNamed(at);
+    if (p) return W.poseAt(p.x, p.z, 1, 3.1);
+    const k = findNamed('Kurji') || { x: eb.x[eb.n >> 3], z: eb.z[eb.n >> 3] };
+    return W.poseAt(k.x, k.z, 1, 3.1);
+  };
+  W.resetPose = (car) => {
+    const r = index.query(car.x, car.z, 50000, -1, {});
+    const c = r.c, i = Math.max(4, Math.min(c.n - 5, r.i)), off = LANES[1];
+    car.x = c.x[i] + c.nx[i] * off; car.z = c.z[i] + c.nz[i] * off; car.yaw = Math.atan2(c.tx[i], c.tz[i]);
+  };
+
+  // ---------- traffic lanes (phase 3) ----------
+  W.lanePaths = buildLanePaths(cws, pads);
+
+  // ---------- minimap ----------
+  const mapCanvas = document.createElement('canvas');
+  {
+    // land raster as an image whose pixel x axis = world x (north) and y axis = world z (east)
+    const Lw = osm.land.w, Lh = osm.land.h, src = osm.land.img.data;
+    mapCanvas.width = Lh; mapCanvas.height = Lw;
+    const g = mapCanvas.getContext('2d'), id = g.createImageData(Lh, Lw);
+    const COLS = [[43, 43, 48], [22, 56, 74], [120, 108, 82], [44, 64, 44], [47, 90, 44], [70, 96, 52], [52, 70, 44], [56, 56, 60], [46, 62, 46]];
+    for (let r = 0; r < Lh; r++) for (let cI = 0; cI < Lw; cI++) {
+      const cls = src[r * Lw + cI], col = COLS[cls] || COLS[0];
+      const px = Lh - 1 - r, py = cI, o = (py * Lh + px) * 4;
+      id.data[o] = col[0]; id.data[o + 1] = col[1]; id.data[o + 2] = col[2]; id.data[o + 3] = 255;
+    }
+    g.putImageData(id, 0, 0);
+  }
+  const bGrid = new SpatialGrid(100);
+  for (const b of allB) { let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const [x, z] of b.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); } bGrid.addBox(x0, z0, x1, z1, b); }
+  const sGrid = new SpatialGrid(100);
+  for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; sGrid.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz, s.cls]); }
+  W.drawMinimap = (g, S, px, pz, heading, traffic, parked) => {
+    const sc = 0.6;
+    g.save(); g.clearRect(0, 0, S, S);
+    g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); g.clip();
+    g.fillStyle = '#2b2b30'; g.fillRect(0, 0, S, S);
+    g.translate(S / 2, S / 2); g.rotate(heading); g.scale(-sc, -sc); g.translate(-px, -pz);
+    g.imageSmoothingEnabled = true;
+    g.drawImage(mapCanvas, osm.land.x0, osm.land.z0, osm.land.x1 - osm.land.x0, osm.land.z1 - osm.land.z0);
+    g.strokeStyle = '#4a4a50'; g.lineCap = 'round';
+    for (const [ax, az, bx, bz, cls] of sGrid.around(px, pz, 260)) { g.lineWidth = [12, 10, 8, 6, 4, 3][cls]; g.beginPath(); g.moveTo(ax, az); g.lineTo(bx, bz); g.stroke(); }
+    g.fillStyle = '#3c3a40';
+    for (const b of bGrid.around(px, pz, 240)) { g.beginPath(); b.pts.forEach(([x, z], k) => (k ? g.lineTo(x, z) : g.moveTo(x, z))); g.closePath(); g.fill(); }
+    g.strokeStyle = '#6a6d76'; g.lineWidth = CW_OUT - CW_IN;
+    for (const c of cws) {
+      const r = index.query(px, pz, 400, cws.indexOf(c), {}); if (!r) continue;
+      g.beginPath();
+      for (let i = Math.max(0, r.i - 120), k = 0; i < Math.min(c.n, r.i + 120); i++, k++) { const off = (CW_IN + CW_OUT) / 2; const x = c.x[i] + c.nx[i] * off, z = c.z[i] + c.nz[i] * off; k ? g.lineTo(x, z) : g.moveTo(x, z); }
+      g.stroke();
+    }
+    g.strokeStyle = '#5e6068';
+    for (const l of links) {
+      const [sx, sz] = l.p[0]; if (Math.abs(sx - px) > 900 || Math.abs(sz - pz) > 900) continue;
+      g.lineWidth = l.hw * 2; g.beginPath(); l.p.forEach(([x, z], k) => (k ? g.lineTo(x, z) : g.moveTo(x, z))); g.stroke();
+    }
+    g.fillStyle = '#6a6d76'; for (const p of pads) { g.beginPath(); g.arc(p.x, p.z, p.r, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = '#c9ab80'; for (const gz of ghatZones) { g.beginPath(); g.arc(gz.ex, gz.ez, 12, 0, Math.PI * 2); g.fill(); }
+    if (traffic) for (const v of traffic.vehicles) {
+      if (!v.active || Math.abs(v.z - pz) > 320 || Math.abs(v.x - px) > 320) continue;
+      g.fillStyle = v.type === 'bike' ? '#c9d3e0' : v.type === 'bus' || v.type === 'truck' ? '#f0b040' : '#e8e8e8';
+      g.fillRect(v.x - 1, v.z - 2, 2, 4);
+    }
+    g.fillStyle = '#58c4ff'; for (const p of parked || []) g.fillRect(p.x - 1.2, p.z - 2.2, 2.4, 4.4);
+    g.restore();
+    g.save(); g.translate(S / 2, S / 2);
+    g.fillStyle = '#ffffff'; g.strokeStyle = '#000'; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(0, -9); g.lineTo(6, 7); g.lineTo(0, 3); g.lineTo(-6, 7); g.closePath(); g.fill(); g.stroke();
+    g.restore();
+    // north marker (the Ganga is to the north)
+    g.save(); g.translate(S / 2, S / 2); g.rotate(heading - Math.PI / 2);
+    g.fillStyle = '#7fd0ff'; g.font = 'bold 11px system-ui'; g.textAlign = 'center'; g.fillText('N · GANGA', 0, -S / 2 + 16);
+    g.restore();
+  };
+
+  // ---------- per-frame ----------
+  W.setNight = (n) => W.nightSet.forEach((f) => f(n));
+  W.update = (t) => { water.flow.value = t; };
+  W.treeFocus = () => {};
+  W.updateScenery = (camera) => stream.update(camera.position);
+  stream.update(new THREE.Vector3(eb.x[0], 0, eb.z[0]), true);
+  stats.buildMs = Math.round(performance.now() - t0);
+  stats.roadKm = +(eb.len / 1000).toFixed(2);
+  console.info('[realmap]', JSON.stringify(stats));
+  return W;
+}
+export { ring };
+
+// Stand-ins for the crowd / roadside life systems (they are laid out for the compressed world).
+export function noCrowd() {
+  return { people: [], nearby: () => [], playerPunch: () => null, update: () => [] };
+}
+export function noLife() {
+  return { drift: [], threats: () => {}, update: () => {}, lastSmash: 0 };
+}

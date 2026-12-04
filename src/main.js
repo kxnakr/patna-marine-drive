@@ -16,10 +16,12 @@ import { Sound } from './audio.js';
 import { loadAll, loadHi, A, VARIANTS } from './assets.js';
 
 const Q = new URLSearchParams(location.search);
+// ?map=real: the real-scale OSM corridor (src/realmap/); default is the compressed 3 km world
+const REAL = Q.get('map') === 'real';
 const canvas = document.getElementById('c');
 const profile = Q.get('q');
 const quality = { high: profile !== 'balanced' && profile !== 'low', low: profile === 'low', ultra: profile === 'ultra' };
-const requestedTraffic = Number(Q.get('traffic') ?? (quality.low ? 38 : 58));
+const requestedTraffic = Number(Q.get('traffic') ?? (REAL ? (quality.low ? 70 : 120) : quality.low ? 38 : 58));
 const perLane = Number.isFinite(requestedTraffic) ? Math.max(0, Math.min(144, Math.round(requestedTraffic))) : 58;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: Q.has('capture') });
 // A pixel budget keeps the same preset usable across laptop and external displays.
@@ -61,8 +63,9 @@ sun.shadow.bias = -0.00016; sun.shadow.normalBias = 0.025;
 scene.add(sun, sun.target);
 scene.fog = new THREE.FogExp2(0x0b1018, 0.002);
 
-const world = buildWorld(scene, quality);
-buildDiara(scene, world);
+const realmap = REAL ? await import('./realmap/index.js') : null;
+const world = REAL ? await realmap.buildRealWorld(scene, quality, { infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1' }) : buildWorld(scene, quality);
+if (!REAL) buildDiara(scene, world);
 // real lights borrowed from the nearest street lamps (fixed count, so no shader recompiles)
 const LAMP_N = quality.ultra ? 5 : quality.low ? 1 : quality.high ? 3 : 2, lampLights = [];
 for (let i = 0; i < LAMP_N; i++) { const l = new THREE.PointLight(0xffe6c4, 0, 34, 1.4); scene.add(l); lampLights.push(l); }
@@ -77,8 +80,10 @@ function updateLampLights(fx, fz) {
   }
 }
 const traffic = new Traffic(scene, perLane, quality, world.parked);
-const crowd = new Crowd(scene, world.stallSpots, world, quality);
-const life = new LifeFX(scene, world, quality);
+if (REAL) (await import('./realmap/traffic-bridge.js')).adoptTraffic(traffic, world);
+// the crowd and roadside life are laid out for the compressed world: stand-ins on the real map for now
+const crowd = REAL ? realmap.noCrowd() : new Crowd(scene, world.stallSpots, world, quality);
+const life = REAL ? realmap.noLife() : new LifeFX(scene, world, quality);
 traffic.cam = camera;
 // Upload streamed textures between presentation frames while the instanced car stays visible.
 traffic.warmModel = async (model) => {
@@ -98,6 +103,7 @@ traffic.warmModel = async (model) => {
   }
 };
 const hud = new HUD();
+if (REAL) hud.minimap = (px, pz, heading, tr, pk) => world.drawMinimap(hud.mg, hud.map.width, px, pz, heading, tr, pk);
 const sound = new Sound();
 
 // ---------- day / night ----------
@@ -139,7 +145,9 @@ const defaultZ = Q.get('cam') === 'drone' ? -1374 : -892;
 const requestedZ = Q.has('z') ? Number(Q.get('z')) : defaultZ;
 car.x = C.LANE_X[1] + 3.1;   // parked on the paved shoulder, not blocking the kerb lane
 car.z = Number.isFinite(requestedZ) ? requestedZ : defaultZ;
-car.yaw = 0; car.setDriven(true); parked.push(car);
+car.yaw = 0;
+if (REAL) Object.assign(car, world.spawn(Q));
+car.setDriven(true); parked.push(car);
 const walker = new Walker(scene);
 let mode = 'car';
 for (const v of traffic.vehicles) if (Math.hypot(v.x - car.x, v.z - car.z) < 30) traffic.hide(v);
@@ -393,6 +401,7 @@ function exitCar() {
 }
 function resetCar() {
   if (mode !== 'car') return;
+  if (REAL) { world.resetPose(car); car.vx = car.vz = 0; car.spin = 0; hud.toast('Back on the road'); return; }
   const side = car.x >= 0 ? 1 : -1;
   car.x = side * C.LANE_X[1]; car.z = Math.max(-C.ROAD_END + 40, Math.min(C.ROAD_END - 40, car.z));
   car.yaw = side > 0 ? 0 : Math.PI; car.vx = car.vz = 0; car.spin = 0;
@@ -504,7 +513,7 @@ function step(dt) {
 
   // HUD
   hud.tick(dt);
-  hud.zone(C.zoneAt(focus.z, focus.x), dt);
+  hud.zone((world.zoneAt || C.zoneAt)(focus.z, focus.x), dt);
   if (mode === 'car') {
     hud.speed(car.speed * 3.6, TYPES[car.type].maxV * 3.6, carName(car.type));
     hud.prompt(car.speed < 6 ? 'F  get out' : '');
