@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import * as C from './config.js';
 import { A, pbrTop } from './assets.js';
+import { facadePatch } from './house-pbr.js';
 import { box, cyl, paint, merge, rng, groundQuad } from './geo.js';
 import { signTexture } from './tex.js';
 
@@ -411,7 +412,7 @@ export function addGolghar(scene,world,at=GOLGHAR,y=-C.EMB+.045) {
   const profile=[[0,0],[17.65,0],[17.3,.63],[17.15,2.5],[16.87,6],[16.13,10.3],
     [14.98,14.7],[13.05,19],[10.64,22.8],[7.38,25.6],[3.85,27.5],[1.31,28.6],[0,28.88]];
   const shell=new THREE.LatheGeometry(profile.map(p=>new THREE.Vector2(...p)),72).translate(x,y,z);
-  const masonry=pbrTop(new THREE.MeshStandardMaterial({color:0xb1a18f,roughness:.93}),A.tex.concrete,3.8,{wall:true,k:.64});
+  const masonry=facadePatch(new THREE.MeshStandardMaterial({color:0xc9b89a,roughness:.93}),'detail',{ground:y,storey:4.2,plinth:.6});   // rx-houses: lime plaster scan + monsoon streaks
   const dome=addMesh(scene,shell,masonry,true); dome.name='Golghar, Patna';
   const plinth=[], stairs=[];
   plinth.push(paint(cyl(18,18.45,.65,48,x,y+.32,z),0xb38b70));

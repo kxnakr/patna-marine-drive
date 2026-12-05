@@ -85,3 +85,12 @@ The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin)
 - `assets/tex/boat/weathered_brown_planks_*` (diffuse, normal GL, roughness, 1k): "Weathered Brown Planks" from Poly Haven (polyhaven.com), CC0. Used for the country boat (naav) hulls.
 - `assets/tex/water/ganga_ripples_nor.jpg` is an original tileable wind-ripple normal map made for this project with `tools/water-normal.py` (inverse FFT of a directional wave spectrum).
 - The water hyacinth, flotsam and boatmen are built in code.
+## House facades (Poly Haven, CC0)
+In `assets/tex/houses/` (1k diffuse, GL normal, ARM). They are packed into texture arrays at load (src/house-pbr.js) and applied in world space to the mohalla houses, the far LOD blocks and Golghar:
+- painted_plaster_wall by Amal Kumar
+- grey_plaster_02 by Rob Tuytel
+- red_bricks_04 by Rob Tuytel
+- concrete_wall_008 by Dario Barresi and Charlotte Baglioni
+- painted_metal_shutter by Dario Barresi, Rico Cilliers and Charlotte Baglioni
+
+The shop names on the facade signboards are made up.

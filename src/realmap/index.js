@@ -20,6 +20,7 @@ import { buildTrees } from './trees.js';
 import { roadPatina } from '../scene-detail.js';
 import { decodeLinks, LinkIndex, buildLinks } from './links.js';
 import { realHouses } from './houses.js';                                         // real-city
+import { facadePatch } from '../house-pbr.js';                                    // rx-houses
 import { prepareCity, mudGround, buildCitySide, cityLandmarks } from './cityside.js';   // real-city
 import { ghatSites, riverRoadOptions, buildRiverside } from './riverside.js';   // [real-river]
 
@@ -64,6 +65,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const slopeMat = pbrTop(new THREE.MeshStandardMaterial({ color: 0x9a9670, roughness: 1 }), A.tex.grass, 4, { k: 0.85, nor: 0.6 });
   const facade = TX.facadeTextures();
   const bldMat = new THREE.MeshStandardMaterial({ map: facade.map, vertexColors: true, roughness: 0.92, emissive: 0xffffff, emissiveMap: facade.emissive, emissiveIntensity: 0 });
+  facadePatch(bldMat, 'far', { ground: GROUND, storey: 3.2, plinth: 0, low: !!quality.low });   // rx-houses: plaster scan + weathering on the far LOD
   onNight((n) => { bldMat.emissiveIntensity = n * 0.85; });
   // [rx-road] wetness is handled inside asphaltLook (roadPatina no longer applied to the Ganga Path)
   const streetMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), A.tex.asphalt, 5, { k: 0.75, nor: 0.4, rough: 0.8 });

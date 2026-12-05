@@ -6,6 +6,7 @@ import { fallbackMotion, getBones, reach } from './rig.js';
 import * as SkeletonUtils from '../lib/addons/SkeletonUtils.js';
 import { waterNormal } from './tex.js';
 import { SCORPIO_S11, SCORPIO_S11_CABIN, Z_BLACK, finishScorpioS11 } from './scorpio-s11.js';
+import { loadFacadePBR } from './house-pbr.js';   // rx-houses: PBR facade scans (texture arrays)
 
 // Real assets: Indian traffic pack (traffic.glb), scanned/modelled Indian people (skinned),
 // Mixamo clips (Xbot) retargeted onto them, Poly Haven PBR textures + HDRIs.
@@ -600,7 +601,7 @@ export async function loadAll(renderer, quality = { high: true }) {
   const shadows = loader.loadAsync(ROOT + 'assets/models/traffic-shadows.glb').then(({ scene }) => {
     A.shadows = new Map(scene.children.map(mesh => [mesh.name.slice(7), mesh.geometry]));
   });
-  await Promise.all([roadside, loadVehicles(), loadTrees(), loadStreetKit(people), shadows, loadRoadFonts()]);   // [rx-road] fonts
+  await Promise.all([roadside, loadVehicles(), loadTrees(), loadStreetKit(people), shadows, loadRoadFonts() /* rx-road */, loadFacadePBR(quality) /* rx-houses */]);
   progress('BUILDING GANGA PATH…');
   return A;
 }
