@@ -12,6 +12,10 @@ const FOG_SUN = `(dot(fogSunDir,fogSunDir)>.25?fogSunDir:vec3(${SUN_H.x.toFixed(
 
 export function installAtmosphericDepth() {
   const chunks = THREE.ShaderChunk;
+  // The shadow map covers a box around the camera. Shadows fade out towards its rim instead of
+  // stopping on a line that slides over the ground as the camera moves.
+  chunks.shadowmap_pars_fragment = chunks.shadowmap_pars_fragment.replace('return mix( 1.0, shadow, shadowIntensity );',
+    'float shadowRim = max( abs( shadowCoord.x - 0.5 ), abs( shadowCoord.y - 0.5 ) ) * 2.0;\n\t\treturn mix( 1.0, shadow, shadowIntensity * ( 1.0 - smoothstep( 0.78, 0.98, shadowRim ) ) );');
   THREE.UniformsLib.fog.fogSunDir = { value: FOG_SUN_DIR };
   for (const shader of Object.values(THREE.ShaderLib)) if (shader.uniforms?.fogDensity) shader.uniforms.fogSunDir = { value: FOG_SUN_DIR };
   chunks.fog_pars_fragment = chunks.fog_pars_fragment.replace('#ifdef USE_FOG', '#ifdef USE_FOG\nuniform vec3 fogSunDir;\n#define FOG_SUN ' + FOG_SUN);
