@@ -16,13 +16,14 @@ export const ENV = {
   // clock (Asia/Kolkata)
   time: {
     date: new Date(),    // the simulated instant (real now in live mode, scrubbed in time-lapse)
-    ist: { h: 12, m: 0, s: 0, dayOfYear: 1, month: 1 },
+    ist: { h: 12, m: 0, s: 0, dayOfYear: 1, month: 1, hour: 12 },   // env-core: + year, day, hour (fractional)
+    label: '12:00 PM',   // env-core: formatted IST clock
     rate: 1,             // simulated seconds per real second (time-lapse > 1)
   },
 
   // astronomy for Patna (25.61 N, 85.14 E)
-  sun: { dir: [0, 1, 0], altitude: 0.7, azimuth: 0, sunrise: null, sunset: null, daylight: 1, twilight: 0 },
-  moon: { dir: [0, -1, 0], altitude: -0.5, azimuth: 0, phase: 0, illumination: 0 },
+  sun: { dir: [0, 1, 0], altitude: 0.7, azimuth: 0, sunrise: null, sunset: null, daylight: 1, twilight: 0, solarNoon: null, dawn: null, dusk: null },   // env-core: + solarNoon, civil dawn/dusk (ms)
+  moon: { dir: [0, -1, 0], altitude: -0.5, azimuth: 0, phase: 0, illumination: 0, name: '' },   // env-core: + phase name
 
   // weather, all 0..1 unless a unit is given, smoothed
   temp: 26,              // deg C
@@ -44,13 +45,25 @@ export const ENV = {
 
   // events (one-frame pulses or decaying)
   lightning: 0,          // flash brightness 0..1 this frame
-  thunderQueue: [],      // [{ at: seconds, power, dist }] for audio
+  thunderQueue: [],      // [{ at: seconds on performance.now()/1000 when the thunder is heard, power, dist }] for audio
 
   // derived helpers for the living city
   lightsOn: 0,           // street/shop/headlights level 0..1 (dusk, night, storm, fog)
   crowdLevel: 1,         // how many people are out, 0..1 (time of day x weather)
   trafficLevel: 1,       // traffic density 0..1 (rush hours x weather)
   traction: 1,           // tyre grip multiplier (wet 0.7, puddles lower)
+
+  // ---- env-core additions (defaults; filled by src/env/core.js) ----
+  t: 0,                  // env-core: env seconds since start (real time). NOTE thunderQueue[].at uses performance.now()/1000
+  gusts: 3,              // env-core: wind gusts m/s
+  code: 0,               // env-core: WMO weather code in use
+  condition: 'Clear',    // env-core: human label for the code
+  sources: {             // env-core: per value 'measured' | 'forecast' | 'simulated' | 'custom'
+    temp: 'simulated', humidity: 'simulated', cloud: 'simulated', rain: 'simulated', wind: 'simulated', visibility: 'simulated',
+    haze: 'simulated', wetness: 'simulated', puddles: 'simulated', waterLevel: 'simulated', crowd: 'simulated', traffic: 'simulated',
+  },
+  live: { status: 'idle', error: null, nextAt: 0, storage: true },   // env-core: Open-Meteo client state
+  timelapse: { rate: 600, paused: false, startMs: 0 },               // env-core: time-lapse settings
 };
 export const listeners = new Set();     // f(ENV) called after each core update
 export const onEnv = (f) => { listeners.add(f); return () => listeners.delete(f); };

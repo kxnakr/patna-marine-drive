@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import * as C from './config.js';
 import { buildDiara } from './diara.js';
 import { buildWorld } from './world.js';
-import { makeSky, loadSkyLighting, skyReflection, installAtmosphericDepth, bakeDayEnvironment, SUN_DAY } from './sky.js';
+import { makeSky, loadSkyLighting, skyReflection, installAtmosphericDepth, bakeDayEnvironment, SUN_DAY, FOG_SUN_DIR } from './sky.js';
+import { ENV } from './env/env.js';
+import { createEnvCore } from './env/core.js';
+import { createEnvPanel } from './env/panel.js';
 import { streetContacts } from './scene-detail.js';
 import { createWeather } from './weather.js';
 import { screenEffects } from './screen-effects.js';
@@ -60,8 +63,6 @@ scene.add(sky);
 // rx-light: the day IBL is baked from the visible sky and a sunlit dusty ground
 lighting.day = bakeDayEnvironment(renderer, sky, skyU, new THREE.Color(0.34, 0.30, 0.25));
 const reflectionsFor = skyReflection(renderer, lighting);
-const SUN_GOLD = new THREE.Vector3(-.28, .075, -.96).normalize();
-const MOON = new THREE.Vector3(.83, .32, .55).normalize();
 
 const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); scene.add(hemi);
 let shadowAt = 0;
@@ -79,7 +80,7 @@ scene.fog = new THREE.FogExp2(0x0b1018, 0.002);
 
 const realmap = REAL ? await import('./realmap/index.js') : null;
 const world = REAL ? await realmap.buildRealWorld(scene, quality, { infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1', sky: skyU }) : buildWorld(scene, quality, skyU);
-const weather = createWeather(scene,quality,Q.get('weather'));
+const weather = createWeather(scene,quality);
 // rx-light: the grade runs on every preset except low; GTAO is half-res on high, full on ultra,
 // off on balanced/low. ?ao=0|1 overrides, P toggles it in game.
 const aoMode = Q.get('ao') === '0' ? false : Q.get('ao') === '1' ? 'half' : quality.ultra ? 'full' : quality.high ? 'half' : false;
@@ -130,50 +131,121 @@ const police = REAL ? null : new Police(scene,traffic);
 if (REAL) hud.minimap = (px, pz, heading, tr, pk) => world.drawMinimap(hud.mg, hud.map.width, px, pz, heading, tr, pk);
 const sound = new Sound();
 
-// ---------- day / night ----------
-const T0 = Q.get('time');
-let night = T0 === 'night' ? 1 : 0, nightTarget = night, gold = T0 === 'night' || T0 === 'day' ? 0 : 1, goldTarget = gold;
+// ---------- day / night: driven by the live environment (src/env/) ----------
+// env-core: real IST clock + astronomy + Open-Meteo weather fill ENV; this section turns ENV into
+// the rx-light rig (sun/moon light, sky dome, IBL crossfade, haze fog, exposure). T and Y are
+// shortcuts into Custom mode; G opens the Environment panel.
+const envCore = createEnvCore({ query: Q });
+const envPanel = createEnvPanel(envCore, hud);
+window.__env = { ENV, core: envCore, panel: envPanel };
+weather.onCycle = (preset) => { envCore.preset(preset); envPanel?.syncSliders(); };
+let night = 0, gold = 0;
 const cN = { hs: new THREE.Color(0x2a3a58), hg: new THREE.Color(0x0c0c10), fog: new THREE.Color(0x0d121c) };
 // rx-light: day = hazy Indo-Gangetic afternoon; the fog colour is also the sky's horizon haze
 const cD = { hs: new THREE.Color(0xc4d6e8), hg: new THREE.Color(0x6f6450), fog: new THREE.Color().setRGB(.57, .615, .66) };
 const cG = { hs: new THREE.Color(0xbac7d4), hg: new THREE.Color(0x807368), fog: new THREE.Color(0xcfae94), sun: new THREE.Color(0xffa860) };
-const tmpC = new THREE.Color(), sunDir = new THREE.Vector3();
+const tmpC = new THREE.Color(), sunDir = new THREE.Vector3().copy(SUN_DAY);
 const stormColor = new THREE.Color(0x747e84), winterColor = new THREE.Color(0xa6acae);
-let lampN = night, lightingNight = -1, lightingGold = -1;
+const moonColor = new THREE.Color(0x9fb4d8), rainTint = new THREE.Color(), rainDay = new THREE.Color(.55, .64, .72), rainNight = new THREE.Color(.13, .155, .2);
+const flashDir = new THREE.Vector3(), lightDir = new THREE.Vector3(.3, 1, .2).normalize();
+let lampN = 0, lightingNight = -1, lightingGold = -1, lastFlash = 0;
 // rx-light: daylight balance (sun : sky ~ 4 : 1 on the ground, as on a dusty clear afternoon)
 const DAY = { sun: +(Q.get('sun') ?? 6), env: +(Q.get('env') ?? .7), exposure: +(Q.get('exp') ?? 1.38),
   fog: +(Q.get('fogd') ?? .00048), haze: +(Q.get('haze') ?? .7) };
-function applyNight(n, g = gold) {
-  // g = golden hour (sunset over the Ganga, low sun in the west), n = night
-  const storm = weather.rain, winter = weather.fog, flash = weather.flash;
-  lampN = Math.max(n, g * .19, storm * .46);
-  world.setNight(lampN); traffic.night = Math.max(n, g * 0.24);
+const DEG = Math.PI / 180, smooth01 = THREE.MathUtils.smoothstep;
+const BAKED_SUN_AZ = Math.atan2(SUN_DAY.z, SUN_DAY.x);
+// Sunlight through the air: Rayleigh + Patna's dust/smoke aerosol along the Kasten-Young air mass,
+// relative to the overhead sun. Gives the real white-noon / gold / red-orange sunset progression.
+const TAU_R = [.036, .098, .24], AOD_550 = .42;
+function sunTransmittance(alt, haze, out) {
+  const h = Math.max(alt / DEG, -1);
+  const m = 1 / (Math.sin(Math.max(h, 0) * DEG) + .50572 * Math.pow(Math.max(h, 0) + 6.07995, -1.6364));
+  const aod = AOD_550 * (.6 + 1.2 * haze), lam = [.68, .55, .44];
+  for (let i = 0; i < 3; i++) out[i] = Math.exp(-(TAU_R[i] + aod * Math.pow(lam[i] / .55, -1.3)) * (m - 1));
+  return out;
+}
+const trans = [0, 0, 0], trans40 = sunTransmittance(40.9 * DEG, .3, [0, 0, 0]);
+const smoothstep = (a, b, x) => smooth01(x, a, b);
+function applyNight() {
+  const sunAlt = ENV.sun.altitude, moonAlt = ENV.moon.altitude;
+  // night: full below -9 deg (a little past civil dusk); gold: the low-sun grade below ~16 deg
+  const n = 1 - smoothstep(-9 * DEG, -.5 * DEG, sunAlt);
+  const g = (1 - smoothstep(2 * DEG, 16 * DEG, sunAlt)) * (1 - n);
+  night = n; gold = g;
+  const storm = Math.min(1, Math.max(ENV.rain * .95, ENV.storm, smoothstep(.6, 1, ENV.cloud) * .55));
+  const winter = ENV.fog, flash = ENV.lightning;
+  const cloudDim = smoothstep(.25, 1, ENV.cloud);                 // overcast: dimmer, softer sun
+  lampN = ENV.lightsOn;
+  world.setNight(lampN); traffic.night = Math.max(n, g * 0.24, ENV.storm * .5, ENV.fog * .5);
   skyU.uDay.value = 1 - n; skyU.uGold.value = Math.min(1, g / Math.max(.001, 1 - n));
-  skyU.uSun.value.copy(SUN_DAY).lerp(SUN_GOLD, g).normalize();
+  skyU.uSun.value.fromArray(ENV.sun.dir);
   skyU.uStorm.value = storm; skyU.uFlash.value = flash;
+  skyU.uSkyRot.value = (ENV.sun.azimuth - BAKED_SUN_AZ) / (2 * Math.PI);
+  // local sidereal angle turns the stars
+  const d = ENV.time.date.getTime() / 864e5 - 10957.5;
+  skyU.uNightRot.value = (((280.16 + 360.9856235 * d + 85.14) / 360) % 1 + 1) % 1;
+  skyU.uMoon.value.fromArray(ENV.moon.dir);
+  skyU.uMoonLit.value = ENV.moon.illumination; skyU.uMoonCos.value = 2 * ENV.moon.illumination - 1;
+  skyU.uCloud.value = ENV.cloud;
+  const moonUp = smoothstep(-1 * DEG, 8 * DEG, moonAlt);
+  skyU.uStars.value = (1 - .45 * ENV.moon.illumination * moonUp) * (1 - .45 * ENV.haze);
+  if (flash > 0 && lastFlash === 0) { // each strike lights a different part of the cloud deck
+    const a = Math.random() * Math.PI * 2; flashDir.set(Math.cos(a), .25 + Math.random() * .35, Math.sin(a)).normalize();
+    skyU.uFlashDir.value.copy(flashDir);
+  }
+  lastFlash = flash;
   world.setLight?.(n, g, skyU.uSun.value);
-  world.setWetness?.(weather.wetness);
+  world.setWetness?.(ENV.wetness);
   hemi.color.copy(cD.hs).lerp(cG.hs, g).lerp(cN.hs, n); hemi.groundColor.copy(cD.hg).lerp(cG.hg, g).lerp(cN.hg, n);
-  // The baked sky IBL is the daylight fill; the hemisphere light only lifts dusk and night.
-  hemi.intensity = ((.12 + g * .22) * (1 - n) + .50 * n) * (1-storm*.29) + storm*(1-n)*.55 + flash*.95;
+  // The baked sky IBL is the daylight fill; the hemisphere light only lifts dusk and night
+  // (more under a bright moon) and overcast days (the light is all sky, no sun).
+  hemi.intensity = ((.12 + g * .22 + cloudDim * .2) * (1 - n) + n * (.38 + .2 * ENV.moon.illumination * moonUp)) * (1-storm*.29) + storm*(1-n)*.55 + flash*.95;
+  // the shadow light is the sun by day, the moon by night; they hand over near -1.5 deg where both are 0
+  const sunVis = smoothstep(-1 * DEG, 4 * DEG, sunAlt);
+  const moonI = (1 - smoothstep(-6 * DEG, -2 * DEG, sunAlt)) * moonUp * Math.pow(ENV.moon.illumination, 1.4) * .34;
+  sunTransmittance(sunAlt, ENV.haze, trans);
+  const sunGain = Math.min(1.25, Math.pow(trans[1] / trans40[1], .6));
+  const atten = (1 - cloudDim * .82) * (1 - storm * .9) * (1 - winter * .6);
+  const sunI = DAY.sun * sunGain * sunVis * atten;
+  const moonL = moonI * (1 - cloudDim * .85) * (1 - storm * .9) * (1 - winter * .5);
+  if (sunAlt > -1.5 * DEG) {
+    sunDir.fromArray(ENV.sun.dir); if (sunDir.y < .02) sunDir.y = .02;
+    const peak = Math.max(trans[0], trans[1], trans[2], 1e-4);
+    sun.color.setRGB(trans[0] / peak, trans[1] / peak, trans[2] / peak).lerp(tmpC.set(0xfff0dc), .35 * smoothstep(20 * DEG, 50 * DEG, sunAlt));
+  } else {
+    if (moonAlt > 0) sunDir.fromArray(ENV.moon.dir); else sunDir.copy(lightDir);
+    if (sunDir.y < .05) sunDir.y = .05;
+    sun.color.copy(moonColor);
+  }
+  sunDir.normalize();
+  // visible sun disc: transmittance colour, fades out below the horizon and behind cloud/fog
+  const discVis = smoothstep(-1.2 * DEG, .3 * DEG, sunAlt) * (1 - cloudDim * .9) * (1 - winter * .85) * (1 - n);
+  const discPeak = Math.max(trans[0], 1e-4), discGain = .6 + .9 * Math.min(1, trans[1] / trans40[1]);
+  skyU.uSunDisc.value.setRGB(trans[0] / discPeak, trans[1] / discPeak, trans[2] / discPeak).multiplyScalar(discVis * discGain);
+  sun.intensity = sunI + moonL + flash * 1.8;
   sun.castShadow = !quality.low || n < 0.65;
-  const moonlight = THREE.MathUtils.smoothstep(n,.52,.93);
-  sun.color.set(0xfff0dc).lerp(cG.sun,g).lerp(cN.hs,moonlight*.66);
-  sun.intensity = (DAY.sun-g*(DAY.sun-3.0)) * (1-n) ** 2.1 * (1-storm*.90) * (1-winter*.6) + .24 * moonlight + flash*1.8;
-  sunDir.copy(SUN_DAY).lerp(SUN_GOLD,g).lerp(MOON,moonlight).normalize();
+  // the haze glows toward whichever light is up
+  const hx = sunAlt > -6 * DEG ? ENV.sun.dir : ENV.moon.dir, hl = Math.hypot(hx[0], hx[2]) || 1;
+  FOG_SUN_DIR.x = hx[0] / hl; FOG_SUN_DIR.y = 0; FOG_SUN_DIR.z = hx[2] / hl;
   scene.fog.color.copy(tmpC.copy(cD.fog).lerp(cG.fog,g).lerp(cN.fog,n))
     .lerp(stormColor,storm*.62).lerp(winterColor,winter*(1-n*.75));
-  scene.fog.density = DAY.fog + g*.00033 + n*.0011 + storm*.0021 + winter*.0105;
+  // fog density from the visibility (Koschmieder: ~2% contrast at the visibility distance)
+  const visDensity = Math.min(.02, Math.max(.00012, 2.26 / Math.max(50, ENV.visibility))) * (DAY.fog / .00048);
+  scene.fog.density = visDensity + g*.00033 + n*.0011 + storm*.0021 + winter*.0012;
   skyU.uHaze.value.copy(scene.fog.color);
-  skyU.uHazeAmount.value = THREE.MathUtils.lerp(DAY.haze*(1-n*.6), .97, winter); skyU.uHazeFall.value = 7.5 - winter*6.3;
-  if (n !== lightingNight || g !== lightingGold) {
-    scene.environment = reflectionsFor(n,g); lightingNight=n; lightingGold=g;
+  skyU.uHazeAmount.value = THREE.MathUtils.lerp(DAY.haze*(.75+.5*ENV.haze)*(1-n*.6), .97, winter); skyU.uHazeFall.value = 7.5 - winter*6.3;
+  // IBL crossfade, quantised so the 384x512 blend only re-renders when the mix visibly changes
+  const qn = Math.round(n * 128) / 128, qg = Math.round(g * 128) / 128;
+  if (qn !== lightingNight || qg !== lightingGold) {
+    scene.environment = reflectionsFor(qn,qg); lightingNight=qn; lightingGold=qg;
   }
-  scene.environmentIntensity = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.env, .8, g), .62, n);
-  renderer.toneMappingExposure = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.exposure, 1.05, g), .95, n);
-  hud.clock(n, g);
+  scene.environmentIntensity = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.env, .8, g), .62, n) * (1 + cloudDim * .35 * (1 - n)) * (1 - storm * .25);
+  renderer.toneMappingExposure = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.exposure, 1.05, g), .95, n) * (1 + .18 * cloudDim * (1 - n));
+  rainTint.copy(rainDay).lerp(rainNight, n).multiplyScalar(1 + lampN * .35 * n);
 }
-applyNight(night);
+envCore.updateEnv(1 / 60);
+applyNight();
+window.__env.apply = applyNight;
 
 // ---------- player ----------
 const parked = [];   // vehicles the player owns (driven one included)
@@ -509,10 +581,13 @@ function step(dt, draw = true) {
   if (fullmap.step(once, keys)) return;   // pause map open: the sim waits
   t += dt;
   if (once.has('KeyT')) {
-    if (nightTarget > 0.5) { nightTarget = 0; goldTarget = 0; hud.toast('Afternoon haze'); }
-    else if (goldTarget < 0.5) { goldTarget = 1; hud.toast('Sunset over the Ganga'); }
-    else { goldTarget = 0; nightTarget = 1; hud.toast('Night drive'); }
+    // shortcut into Custom mode: afternoon -> today's sunset -> night (the sun sweeps there smoothly)
+    const sunsetH = envCore.sunsetHour(), dayH = envCore.afternoonHour();
+    const h = envCore.mode === 'custom' ? envCore.custom.hour : -1;
+    const next = h >= 0 && Math.abs(h - dayH) < .3 ? [sunsetH, 'Sunset over the Ganga'] : h >= 0 && Math.abs(h - sunsetH) < .3 ? [21.67, 'Night drive'] : [dayH, 'Afternoon haze'];
+    envCore.setCustom('hour', next[0]); envPanel.syncSliders(); hud.toast(next[1] + ' · Custom (G: back to Live)');
   }
+  if (once.has('KeyG')) envPanel.toggle();
   if (once.has('KeyV')) {
     camS.mode = camS.mode === 5 ? 0 : 5;
     camS.init = false; hud.toast(MODES[camS.mode]);
@@ -525,12 +600,10 @@ function step(dt, draw = true) {
   if (once.has('KeyR')) resetCar();
   if (once.has('KeyH') && hornCd <= 0) { sound.horn(); crowd.hearHorn(car.x,car.y,car.z,t); hornCd = .45; }
   hornCd -= dt;
-  const weatherChanged = weather.update(dt,t,camera);
-  if (weatherChanged || Math.abs(night - nightTarget) > .001 || Math.abs(gold - goldTarget) > .001) {
-    night += Math.sign(nightTarget - night) * Math.min(Math.abs(nightTarget - night), dt / 2.5);
-    gold += Math.sign(goldTarget - gold) * Math.min(Math.abs(goldTarget - gold), dt / 2.5);
-    applyNight(night, gold);
-  }
+  envCore.updateEnv(dt);
+  applyNight();
+  weather.update(dt,t,camera,rainTint);
+  envPanel.tick(dt);
 
   inputCache.up = k('KeyW', 'ArrowUp'); inputCache.down = k('KeyS', 'ArrowDown');
   inputCache.steer = k('KeyA', 'ArrowLeft') - k('KeyD', 'ArrowRight');
