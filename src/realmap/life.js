@@ -219,7 +219,7 @@ export function realLife(scene, world, quality = {}) {
   const parked = [];
   {
     const carNames = ['Alto', 'Swift', 'Baleno', 'Creta', 'Scorpio', 'Auto', 'Swift', 'Alto'].filter((n) => A.veh[n]);
-    const nearCp = (s) => cpS.some((c) => s > c - 50 && s < c + 18) || Math.abs(s - spS) < 25;
+    const nearCp = (s) => cpS.some((c) => s > c - 50 && s < c + 18) || (s > spS - 15 && s < spS + 160);   // keep the road ahead of the player's start clear
     const cars = (s0, s1, prob) => {
       for (let s = s0; s < s1; s += 6.8) {
         if (R() > prob || nearCp(s)) continue;
