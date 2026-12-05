@@ -1,5 +1,25 @@
 import * as THREE from 'three';
 
+export function installAtmosphericDepth() {
+  const chunks = THREE.ShaderChunk;
+  for (const name of ['fog_pars_vertex','fog_pars_fragment']) {
+    chunks[name] = chunks[name].replace('varying float vFogDepth;',
+      'varying vec3 fogViewPosition; varying float fogAltitude;');
+  }
+  // Interpolate the position first. Interpolating radial distance would put the
+  // inner pixels of the huge river plane almost as far away as its corners.
+  chunks.fog_vertex = chunks.fog_vertex.replace('vFogDepth = - mvPosition.z;', `
+    fogViewPosition=mvPosition.xyz;
+    fogAltitude=cameraPosition.y+dot(mvPosition.xyz,viewMatrix[1].xyz);
+  `);
+  chunks.fog_fragment = chunks.fog_fragment.replace('#ifdef USE_FOG', `#ifdef USE_FOG
+    float vFogDepth=length(fogViewPosition);`).replace(
+    'float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );',
+    `float lowAir=exp(-max(0.,(fogAltitude+cameraPosition.y)*.5+6.)*.008);
+     float opticalDepth=fogDensity*vFogDepth*mix(.39,1.06,lowAir);
+     float fogFactor=1.-exp(-opticalDepth*(.17+opticalDepth*.61));`);
+}
+
 const stages = ['day', 'dusk', 'night'];
 const url = (stage, extension) => new URL('../assets/hdri/patna-' + stage + extension, import.meta.url);
 
@@ -11,7 +31,7 @@ export async function makeSky() {
     map.wrapS = THREE.RepeatWrapping;
   }
   const uniforms = {
-    uDay: { value: 1 }, uGold: { value: 1 },
+    uDay: { value: 1 }, uGold: { value: 1 }, uStorm: { value: 0 }, uFlash: { value: 0 },
     daySky: { value: maps[0] }, duskSky: { value: maps[1] }, nightSky: { value: maps[2] },
     uSun: { value: new THREE.Vector3() },
   };
@@ -25,7 +45,8 @@ export async function makeSky() {
       }`,
     fragmentShader: `varying vec3 direction;
       uniform sampler2D daySky, duskSky, nightSky;
-      uniform float uDay, uGold;
+      uniform float uDay, uGold, uStorm, uFlash;
+      uniform vec3 uSun;
       void main() {
         vec3 ray = normalize(direction);
         float altitude = asin(clamp(ray.y, -1., 1.));
@@ -40,6 +61,15 @@ export async function makeSky() {
           vec3 dark = texture2D(nightSky, vec2(az + .45446, uv.y)).rgb;
           light = mix(dark, light, uDay);
         }
+        float low = exp(-max(0.,ray.y)*10.);
+        float a = max(0., dot(ray,normalize(uSun)));
+        float forward = pow(a,7.);
+        vec3 air = mix(vec3(.455,.519,.584),vec3(.51,.356,.246),uGold);
+        light = mix(light,air,low*uDay*.18);
+        light += vec3(.13,.058,.024)*forward*low*uDay*uGold;
+        vec3 overcast = mix(vec3(.31,.37,.41),vec3(.065,.090,.13),max(0.,ray.y));
+        light = mix(light, overcast * (.22+.78*uDay),uStorm*.84);
+        light += uFlash * vec3(.48,.59,.75) * (.65+.35*low);
         gl_FragColor = vec4(light, 1.);
         #include <colorspace_fragment>
       }`,

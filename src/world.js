@@ -3,15 +3,59 @@ import * as C from './config.js';
 import * as TX from './tex.js';
 import { box, cyl, taper, paint, merge, groundQuad, strip, decal, rng, tintPatch } from './geo.js';
 import { A, VARIANTS, pbrTop, tyreMat } from './assets.js';
-import { addBridgeHardware, addGandhiMaidan, addKans, addPMCHRamp, insideMaidan, installThelas, countryBoat, tetherNaav } from './patna.js';
+import { addBridgeHardware, addGandhiMaidan, addGolghar, GOLGHAR, addKans, addPMCHRamp, insideMaidan, installThelas, countryBoat, tetherNaav } from './patna.js';
 import { buildBridges, bridgeDeck, obbTop, underBridge } from './bridges.js';
+import { addRouteSigns, detailRotaries } from './signage.js';
+import { foliageWind, roadPatina, filterRoadDecals, riverfrontFurniture } from './scene-detail.js';
+import { riverSurface } from './river.js';
+import { buildDefaultCity, cityBlocked, FRONT_X, FAR_X } from './city-houses.js';
+import { mudMaterial, cityGround } from './city-ground.js';
 
 const { ZEND, ROAD_END: RE, MEDIAN_END: ME } = C;
 const R = rng(20251204);
 const pick = (a) => a[(R() * a.length) | 0];
 const inGhat = (z, pad = 0) => C.GHATS.some((g) => Math.abs(z - g.z) < g.len / 2 + pad);
 
-export function buildWorld(scene, quality = {}) {
+// mud strip with scrub and trees between the foot of the city slope (past the service lane) and the first houses
+const slopeY = (x) => 0.18 - (-16.3 - x) / (-16.3 - C.SLOPE_C) * (C.EMB + 0.18);
+function cityGreenBelt(scene, add) {
+  const R = rng(9127), zz = ZEND + 600;
+  const x1 = C.SLOPE_C - 7, x0 = FRONT_X + 1;
+  const blocked = (x, z) => Math.hypot(x, Math.abs(z) - ZEND) < 64 || (x < -30 && Math.abs(z + ZEND) < 16) || Math.abs(z - C.SETU_Z) < 16
+    || insideMaidan(x, z, 4) || (x > C.PMCH_RAMP.end && Math.abs(z - C.pmchZ(x)) < 9);
+  // bare mud ground: the real strip is earth with trees and odd plants, not lawn
+  cityGround(scene, FAR_X - 30, x1);
+  const planes = [0, 1, 2].map((k) => { const p = new THREE.PlaneGeometry(1.6, 0.8); p.translate(0, 0.4, 0); p.rotateY(k * Math.PI / 3); return p; });
+  const g = merge(planes.map((p) => { p.deleteAttribute('normal'); p.computeVertexNormals(); return p; }));
+  { const nn = g.attributes.normal; for (let i = 0; i < nn.count; i++) nn.setXYZ(i, nn.getX(i) * 0.3, 1, nn.getZ(i) * 0.3); }
+  const spots = [];
+  // bushes and shrubs up the grass slope
+  for (let z = -zz; z < C.VIADUCT_START - 4; z += 0.5 + R() * 1.4) {
+    if (R() < 0.1) { z += 3 + R() * 6; continue; }
+    const x = C.SLOPE_C + 0.6 + R() * (-17.4 - C.SLOPE_C);
+    spots.push([x, z, slopeY(x) - 0.08, 1.6 + R() * 1.8]);
+    for (let k = 0; k < 2; k++) { const x2 = C.SLOPE_C + 0.6 + R() * (-17.4 - C.SLOPE_C); spots.push([x2, z + R(), slopeY(x2) - 0.08, 1.1 + R() * 1.6]); }
+  }
+  // dense clumps in the belt below
+  for (let z = -zz; z < zz;) {
+    const cz = z + R() * 6, cx = x0 + 2 + R() * (x1 - x0 - 3), n = 1 + ((R() * 4) | 0);
+    for (let k = 0; k < n; k++) spots.push([Math.min(x1 - 0.5, Math.max(x0, cx + (R() - 0.5) * 5)), cz + (R() - 0.5) * 7, -C.EMB + 0.02, 1.3 + R() * 1.9]);
+    z += 3 + R() * 7;
+  }
+  const keep = spots.filter(([x, z]) => !blocked(x, z));
+  const m = new THREE.MeshStandardMaterial({ map: A.tree.bush, alphaTest: .33, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.9 });
+  const im = new THREE.InstancedMesh(g, m, keep.length);
+  const o = new THREE.Object3D(), col = new THREE.Color();
+  keep.forEach(([x, z, y, s], i) => {
+    o.position.set(x, y, z); o.scale.set(s, s * (0.7 + R() * 0.6), s); o.rotation.set(0, R() * 6, 0);
+    o.updateMatrix(); im.setMatrixAt(i, o.matrix);
+    im.setColorAt(i, col.setHSL(0.16 + R() * 0.1, 0.2 + R() * 0.18, 0.62 + R() * 0.3));
+  });
+  add(im);
+}
+
+export function buildWorld(scene, quality, sky) {
+  const wet = { value: 0 }, floodGrids = [];
   const W = {
     obbs: [], grid: new Map(), circles: [], parked: [],
     nightSet: [], tick: [],
@@ -24,7 +68,7 @@ export function buildWorld(scene, quality = {}) {
   const additive = (map, extra = {}) => new THREE.MeshBasicMaterial({ map, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, ...extra });
   const poolMat = additive(glow, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   const streakMat = additive(streak, { fog: false });
-  onNight((n) => { poolMat.opacity = n; streakMat.opacity = n; });
+  onNight((n) => { poolMat.opacity = n*(1-.27*wet.value); streakMat.opacity = n; });
   const pools = [], streaks = [];
 
   // Halo sprites (points) for lamp heads and bulbs
@@ -48,8 +92,11 @@ export function buildWorld(scene, quality = {}) {
   // passes then submit only the section of the market around the current camera.
   const rows = [], patches = [];
   W.sceneryPatch = (mesh, distance) => {
-    mesh.computeBoundingSphere();
-    patches.push({ mesh, sphere: mesh.boundingSphere, distance });
+    if (mesh.isInstancedMesh) mesh.computeBoundingSphere();
+    else mesh.geometry.computeBoundingSphere();
+    mesh.updateWorldMatrix(true,false);
+    const sphere=(mesh.isInstancedMesh ? mesh.boundingSphere : mesh.geometry.boundingSphere).clone().applyMatrix4(mesh.matrixWorld);
+    patches.push({ mesh, sphere, distance });
   };
   W.sceneryRow = (meshes, locations, distance) => {
     if (!meshes.length) return;
@@ -98,34 +145,28 @@ export function buildWorld(scene, quality = {}) {
     pbrTop(new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, color: 0xb0a890 }), A.tex.grass, 4, { k: 0.85, nor: 0.6 })), { receive: true });
 
   // ---------- carriageways ----------
-  const roadTex = A.tex.roadside.roadTexture;
-  const roadMat = pbrTop(new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.82, metalness: 0.0 }), A.tex.asphalt, 4.4, { asphalt: true, nor: .31, rough: .88 });
-  const compileRoad = roadMat.onBeforeCompile.bind(roadMat);
-  roadMat.onBeforeCompile = (shader, renderer) => {
-    compileRoad(shader, renderer);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-      float jointZ = vPW.z - ${(C.VIADUCT_START + 30).toFixed(1)};
-      float dist = abs(mod(jointZ + 23.5, 47.) - 23.5);
-      float footprint = max(fwidth(vPW.z), .004);
-      float joint = (1. - smoothstep(.065 - footprint*.5, .065 + footprint*.5, dist))
-        * min(1., .13/footprint) * step(-.2,jointZ) * (1.-step(${(RE-32).toFixed(1)},vPW.z));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.029,.030,.031),joint*.83);`);
+  const roadMat = pbrTop(new THREE.MeshStandardMaterial({ color: 0x74716b, roughness: .87 }), A.tex.asphalt, 3.6, { k: .83, nor: .24, rough: .57 });
+  roadPatina(roadMat, wet, { start: C.VIADUCT_START, end: RE });
+  W.setWetness = (amount) => {
+    wet.value = W.wetness = amount;
+    roadMat.envMapIntensity = 1-amount*.57;
   };
-  roadMat.customProgramCacheKey = () => 'ganga-asphalt-joints';
   const rq = (x0, x1) => strip(x0, -RE, x1, RE, 0.02, 0, 1, 1 / 24);
   add(new THREE.Mesh(merge([rq(1.5, 12.5), rq(-1.5, -12.5)]), roadMat), { receive: true });
 
   const asph = A.tex.roadside.asphaltTexture; asph.repeat.set(10, 10);
   const asphMat = pbrTop(new THREE.MeshStandardMaterial({ map: asph, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), A.tex.asphalt, 5, { k: 0.9, nor: 0.5, rough: 0.8 });
-  const lineMat = new THREE.MeshStandardMaterial({ color: 0xdedbd2, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  roadPatina(asphMat, wet);
+  const lineMat = new THREE.MeshStandardMaterial({ color: 0xd4d1c6, roughness: .77, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  filterRoadDecals(lineMat);
+  const ringMat = pbrTop(new THREE.MeshStandardMaterial({ color:0x74716b,roughness:.9,
+    polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1 }),A.tex.asphalt,3.6,{k:.83,nor:.23,rough:.55});
+  roadPatina(ringMat,wet,{ ring:ZEND });
   const kerbTex = TX.kerbTexture('#c6a044', '#262726'), kerbTexW = TX.kerbTexture('#d6d3c6', '#252625');
+  W.crossings = [-1,1].map(side => side * (ZEND + C.RING_OUT + 15));
   for (const cz of [-ZEND, ZEND]) {
     const ring = new THREE.RingGeometry(C.RING_IN - 0.3, C.RING_OUT + 0.5, 128, 1); ring.rotateX(-Math.PI / 2); ring.translate(0, 0.03, cz);
-    add(new THREE.Mesh(ring, asphMat), { receive: true });
-    // dashed ring lanes
-    const dashes = [];
-    for (const r of [26.8]) for (let a = 0; a < Math.PI * 2; a += 0.12) { const g = new THREE.RingGeometry(r - 0.07, r + 0.07, 3, 1, a, 0.05); g.rotateX(-Math.PI / 2); g.translate(0, 0.035, cz); dashes.push(g); }
-    add(new THREE.Mesh(merge(dashes), lineMat));
+    add(new THREE.Mesh(ring,ringMat),{ receive:true });
     // island
     const grassT = A.tex.roadside.grassTexture.clone(); grassT.repeat.set(6, 6);
     const isl = new THREE.CircleGeometry(C.RING_IN - 0.25, 64); isl.rotateX(-Math.PI / 2); isl.translate(0, 0.28, cz);
@@ -140,6 +181,8 @@ export function buildWorld(scene, quality = {}) {
     add(new THREE.Mesh(stub, asphMat), { receive: true });
     const cl = [];
     for (let z = Math.min(z0, z1) + 6; z < Math.max(z0, z1); z += 9) cl.push(groundQuad(-0.08, z, 0.08, z + 4, 0.04));
+    const crossing = W.crossings[s > 0 ? 1 : 0];
+    for (let x = -9.1; x < 9; x += .87) cl.push(groundQuad(x,crossing-1.28,x+.40,crossing+1.28,.041));
     add(new THREE.Mesh(merge(cl), lineMat));
   }
 
@@ -241,14 +284,15 @@ export function buildWorld(scene, quality = {}) {
     // crash barrier (concrete parapet) on the city edge of the embankment
     const wallT = TX.kerbTexture('#d9d3c4', '#b9b2a2'); wallT.repeat.set(1.5, 1);
     const opening = C.pmchZ(-16.45), wall = [];
-    for (const [a,b] of [[-RE-30,opening-4.65],[opening+4.65,RE+30]]) wall.push(kerb(.3,.9,b-a,-16.45,.63,(a+b)/2));
+    for (const [a,b] of [[-RE+6,opening-4.65],[opening+4.65,RE-6]]) wall.push(kerb(.3,.9,b-a,-16.45,.63,(a+b)/2));
     add(new THREE.Mesh(merge(wall), pbrTop(new THREE.MeshStandardMaterial({ map: wallT, roughness: 0.95 }), A.tex.concrete, 2, { k: 0.6, wall: true })), { receive: true });
     // embankment: fill on top, grassy slope down to the city, stone-pitched slope down to the floodplain
     const zz = ZEND + 600;
     add(new THREE.Mesh(strip(-16.3, -zz, 22, C.VIADUCT_START, -0.06, 0, 1, 1 / 8, 60), pbrTop(new THREE.MeshStandardMaterial({ color: 0x9a9480, roughness: 1 }), A.tex.grass, 3, { k: 0.9 })), { receive: true });
     const cs = strip(C.SLOPE_C, -zz, -16.3, C.VIADUCT_START, 0, 0, 1, 1 / 8, 60);
     { const p = cs.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, p.getX(i) > -16.5 ? 0.18 : -C.EMB); cs.computeVertexNormals(); }
-    add(new THREE.Mesh(cs, pbrTop(new THREE.MeshStandardMaterial({ color: 0xa8a890, roughness: 1 }), A.tex.grass, 2.5, { k: 0.95, nor: 0.7 })), { receive: true });
+    // city slope is bare packed mud (no lawn), with scattered plants added in cityGreenBelt
+    add(new THREE.Mesh(cs, mudMaterial({ slope: true, tint: 0xe2d8c8 })), { receive: true });
     // raised platforms carrying the roundabouts
     for (const sz of [-1, 1]) {
       const cg = new THREE.CylinderGeometry(37, 37 + C.EMB * 2, C.EMB, 72, 1); cg.translate(0, -C.EMB / 2 - 0.07, sz * ZEND);
@@ -276,80 +320,77 @@ export function buildWorld(scene, quality = {}) {
 
   // ---------- embankment + water ----------
   {
-    const zz = ZEND + 600, sl = strip(22, -zz, C.SLOPE_R, C.VIADUCT_START, 0, 0, 3, 1 / 4, 50);
-    { const p = sl.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, p.getX(i) < 23 ? 0.18 : -C.EMB); sl.computeVertexNormals(); }
-    add(new THREE.Mesh(sl, pbrTop(new THREE.MeshStandardMaterial({ map: A.tex.roadside.stoneTexture, roughness: 0.95, color: 0xb0a898 }), A.tex.concrete, 3, { k: 0.7 })), { receive: true });
+    const zz = ZEND + 600;
+    const sections = [-zz, ...C.GHATS.filter(gh => gh.z < C.VIADUCT_START)
+      .sort((a,b) => a.z-b.z).flatMap(gh => [gh.z-gh.len*.5,gh.z+gh.len*.5]), C.VIADUCT_START];
+    const slope = [];
+    for (let i = 0; i < sections.length - 1; i += 2) {
+      const z0 = sections[i], z1 = sections[i+1];
+      slope.push(strip(22, z0, C.SLOPE_R, z1, 0, 0, 3, 1 / 4, Math.ceil((z1-z0)/24)));
+    }
+    const sl = merge(slope);
+    { const p = sl.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, THREE.MathUtils.lerp(.18,-C.EMB,(p.getX(i)-22)/(C.SLOPE_R-22))); sl.computeVertexNormals(); }
+    const pitching=pbrTop(new THREE.MeshStandardMaterial({ map: A.tex.roadside.stoneTexture, roughness: .96, color: 0xbeb2a4 }),A.tex.concrete,3.2,{k:.54,nor:.2});
+    const stoneCompile=pitching.onBeforeCompile, stoneKey=pitching.customProgramCacheKey();
+    pitching.onBeforeCompile=function(shader,renderer) {
+      stoneCompile.call(this,shader,renderer);
+      shader.fragmentShader=shader.fragmentShader.replace('#include <roughnessmap_fragment>',`
+        #include <roughnessmap_fragment>
+        float algae=smoothstep(34.,43.,vPW.x)*(.46+.31*sin(vPW.z*.075)+.13*sin(vPW.z*.73));
+        float seams=pow(.56+.44*sin(vPW.z*.23+vPW.x*.77),5.);
+        diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.73,.83,.64),algae*.52);
+        diffuseColor.rgb*=.92+.20*seams;
+      `);
+    };
+    pitching.customProgramCacheKey=()=>stoneKey+'|silt-stained-stone';
+    add(new THREE.Mesh(sl,pitching),{ receive:true });
     // sandy floodplain (diara) between the embankment and the water, with grass patches
     const sandMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), A.tex.sand, 6.5, { k: 0.84, nor: 0.46 });
     for (const [x0, z0, z1] of [[C.SLOPE_R, -zz, C.VIADUCT_START], [22, C.VIADUCT_START, zz]]) {
       const x1 = C.WATER_X + 68;
-      const fp = plane(x1 - x0, z1 - z0, 35, Math.ceil((z1 - z0) / 10), (x0 + x1) / 2, -C.EMB, (z0 + z1) / 2, 18);
+      const fp = plane(x1 - x0, z1 - z0, 57, Math.ceil((z1 - z0) / 5), (x0 + x1) / 2, -C.EMB, (z0 + z1) / 2, 18);
+      const nz = fp.parameters.heightSegments, nx = fp.parameters.widthSegments;
       const p = fp.attributes.position, col = new Float32Array(p.count * 3);
-      const grass = new THREE.Color(0x737d53), dry = new THREE.Color(0xc2ac86), wet = new THREE.Color(0x8b8070), c = new THREE.Color();
+      const grass = new THREE.Color(0x707d53), dry = new THREE.Color(0xc2ac86), wet = new THREE.Color(0x826955), c = new THREE.Color();
       for (let i = 0; i < p.count; i++) {
         const x = p.getX(i), z = p.getZ(i);
         p.setY(i, C.floodHeight(x, z));
         const t = (x - x0) / (C.shoreAt(z) - x0);
         const noise = Math.sin(z * 0.024 + x * 0.062) * 0.45 + Math.sin(z * 0.008 - x * 0.031) * 0.55;
         c.copy(dry).lerp(grass, THREE.MathUtils.clamp((0.46 - t) * 2.0 + noise * 0.58, 0, 1));
-        c.lerp(wet, THREE.MathUtils.smoothstep(t, 0.72 + noise * 0.12, 1.04));
+        c.lerp(wet, THREE.MathUtils.smoothstep(t, .84 + noise*.06, 1.010));
+        for (const pool of C.DIARA_POOLS) {
+          const r=C.poolRadius(x,z,pool);
+          if (r<1.29) c.lerp(wet,(1-THREE.MathUtils.smoothstep(r,.68,1.28))*.82);
+        }
         col.set([c.r, c.g, c.b], i * 3);
       }
+      floodGrids.push({x0,x1,z0,z1,nx,nz,p});
       fp.setAttribute('color', new THREE.BufferAttribute(col, 3)); fp.computeVertexNormals();
       add(new THREE.Mesh(fp, sandMat), { receive: true });
     }
 
-    const wn = A.tex.roadside.waterNormal;
-    const flow = { value: 0 }, sun = { value: new THREE.Vector3() };
-    const daylight = { value: 1 }, sunset = { value: 1 };
-    const wm = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.37, metalness: 0.08, envMapIntensity: 0.36 });
-    wm.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, { riverNormals: { value: wn }, flow, daylight, sunset, riverSun: sun });
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vRiver;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRiver = (modelMatrix * vec4(position, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vRiver; uniform sampler2D riverNormals; uniform float flow, daylight, sunset; uniform vec3 riverSun;')
-        .replace('#include <map_fragment>', `#include <map_fragment>
-          vec2 uv = vRiver.xz;
-          vec2 warp = vec2(sin(uv.y*.021+uv.x*.039), sin(uv.x*.012-uv.y*.021)) * .15;
-          vec3 broad = texture2D(riverNormals, vec2(uv.x * .025, uv.y * .014 - flow * .013) + warp).rgb;
-          vec3 fine = texture2D(riverNormals, vec2(uv.y * .036 + flow * .019, uv.x * .059 - flow * .009) - warp.yx).rgb;
-          vec3 distanceWave = texture2D(riverNormals, uv * .00185).rgb;
-          float footprint = max(length(dFdx(uv)), length(dFdy(uv)));
-          vec2 ripples = (broad.xy - .5) * .24 / (1.0 + .035 * footprint)
-            + (fine.yx - .5) * .30 / (1.0 + .16 * footprint);
-          vec3 viewRay = normalize(cameraPosition - vRiver);
-          float grazing = pow(1.0 - max(0.0, viewRay.y), 3.2);
-          float current = (distanceWave.x - .5) * .021 + (broad.z - 1.0) * .057;
-          vec3 sediment = vec3(.128, .105, .073) + current;
-          vec3 reflectedSky = mix(vec3(.20, .265, .30), vec3(.27, .278, .31), sunset);
-          float facing = max(0.0, dot(normalize(vec2(-viewRay.x, -viewRay.z) + vec2(.0001)), normalize(riverSun.xz)));
-          reflectedSky += sunset * vec3(.22, .093, .032) * pow(facing, 7.0);
-          diffuseColor.rgb = mix(vec3(.011, .019, .027), mix(sediment, reflectedSky, grazing), daylight);
-        `)
-        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-          normal = normalize((viewMatrix * vec4(normalize(vec3(ripples.x, 1.0, ripples.y)), 0.0)).xyz);
-        `)
-        .replace('#include <opaque_fragment>', `
-          float glitter = pow(max(0.0, dot(reflect(-riverSun, normalize(vec3(ripples.x, 1.0, ripples.y))), viewRay)), 122.0);
-          float shore = ${(C.WATER_X + 22).toFixed(1)} + sin(vRiver.z * .0055 + .8) * 22.0 + sin(vRiver.z * .016) * 9.0;
-          float edge = vRiver.x - shore + sin(vRiver.z * .24 - flow * .65) * .21;
-          float foam = (1.0 - smoothstep(.10, .39 + fwidth(edge), abs(edge - .47))) / (1.0 + fwidth(edge)) * smoothstep(.49,.55,broad.x) * .17;
-          outgoingLight += vec3(.95, .51, .24) * glitter * daylight * sunset * .14 + vec3(.51,.48,.39) * foam * daylight;
-          #include <opaque_fragment>`);
-    };
-    wm.customProgramCacheKey = () => 'ganga-silt-flow';
+    const { material: wm, flow } = riverSurface(A.tex.roadside.waterNormal, sky, C.WATER_X + 22);
     const water = new THREE.Mesh(new THREE.PlaneGeometry(7000, 10000), wm);
+    water.name = 'Ganga river';
     water.rotation.x = -Math.PI / 2; water.position.set(22 + 3500, C.WATER_Y, 0);
     add(water);
-    W.water = wm;
-    W.setLight = (n, g, dir) => { daylight.value = 1 - n; sunset.value = g; sun.value.copy(dir); };
     onTick((t) => { flow.value = t; });
-    // far shore (sandbank)
-    const fs = plane(5850, 12000, 40, 80, 1150 + 2925, C.WATER_Y + 0.5, 0, 100);
-    const fsm = pbrTop(new THREE.MeshStandardMaterial({ color: 0xc9bca4, roughness: 1 }), A.tex.sand, 14, { k: 1, nor: 0.3 });
-    add(new THREE.Mesh(fs, fsm));
+    // An irregular tree line and low sand spits break the opposite bank's horizon.
+    const fs = plane(5850, 12000, 44, 100, 1090 + 2925, C.WATER_Y + .5, 0, 100);
+    const farPos = fs.attributes.position;
+    const farColors = new Float32Array(farPos.count * 3), farColor = new THREE.Color();
+    const farSand = new THREE.Color(0xa99575), farGrass = new THREE.Color(0x5e6343);
+    for (let i = 0; i < farPos.count; i++) {
+      const x = farPos.getX(i), z = farPos.getZ(i);
+      const edge = Math.max(0, x-1090);
+      farPos.setX(i, x + (Math.sin(z*.005)*75 + Math.sin(z*.018+1.3)*28) * Math.exp(-edge*.0017));
+      farPos.setY(i, C.WATER_Y + THREE.MathUtils.smoothstep(edge, 0, 350)*5 - .16 + .24*Math.sin(z*.034));
+      farColor.copy(farSand).lerp(farGrass, THREE.MathUtils.smoothstep(edge,50,460));
+      farColor.toArray(farColors,i*3);
+    }
+    fs.setAttribute('color', new THREE.BufferAttribute(farColors,3)); fs.computeVertexNormals();
+    add(new THREE.Mesh(fs, pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), A.tex.sand, 14, { k: .65, nor: .2 })));
     // far shore lights + their reflections
     const fl = { pos: [], col: [] };
     for (let i = 0; i < 1100; i++) {
@@ -400,7 +441,7 @@ export function buildWorld(scene, quality = {}) {
   // ---------- ghats (steps into the river), gates, little temples ----------
   {
     const steps = [], gate = [];
-    const sand = 0xc9ab80;
+    const sand = 0xb49d81;
     for (const gh of C.GHATS) {
       for (let i = 0; i < C.GHAT_N; i++) {
         const top = 0.18 - i * C.GHAT_STEP, x = 22 + i * C.GHAT_RUN;
@@ -594,7 +635,7 @@ export function buildWorld(scene, quality = {}) {
     for (const [lo, hi] of C.PARKING_BAYS) {
       for (let z = lo + 2.7; z < hi - 3; z += 6.1) {
         marks.push(groundQuad(9.62, z - 3.0, 10.35, z - 2.94, 0.035));
-        if (rand() > 0.3) continue;   // a few parked cars by the stalls, not a solid row that reads as a jam
+        if (rand() > .43) continue;   // gaps between parked vehicles leave the shoulder usable
         const [variant, type] = names[Math.floor(rand() * names.length)], vd = A.veh[variant];
         const v = { variant, type, parked: true, x: 11.20 + rand() * 0.19, y: 0, z: z + (rand() - 0.5) * 0.7, yaw: (rand() - 0.5) * 0.06, speed: 0, dims: { W: vd.W, H: vd.H, L: vd.L } };
         W.parked.push(v);
@@ -604,103 +645,14 @@ export function buildWorld(scene, quality = {}) {
     add(new THREE.Mesh(merge(marks), lineMat));
   }
 
-  // ---------- city: buildings (down at city level, beyond the embankment slope and service lane) ----------
-  {
-    const cityG = new THREE.Group(); cityG.position.set(C.SLOPE_C - 8 - (C.CITY_WALL - 3.5), -C.EMB, 0); scene.add(cityG);
-    const addC = (m, o) => { add(m, o); scene.remove(m); cityG.add(m); return m; };
-    const { map, emissive } = A.tex.roadside;
-    const mat = pbrTop(new THREE.MeshStandardMaterial({ map, emissiveMap: emissive, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true, roughness: 0.92 }), A.tex.wall, 4, { k: 0.75, wall: true, tint: 1.1 });
-    onNight((n) => { mat.emissiveIntensity = n * 1.25; });
-    const P = [], Nn = [], U = [], Cc = [], I = [];
-    const pal = [0xc0b7a4, 0xd4c9b3, 0x988570, 0xcac7ba, 0xabae98, 0xa5aaae, 0x9b978d, 0xa3826c, 0xdcd2bb, 0xb4a9a4];
-    const tanks = [], extras = [];
-    const T = 25.6; // texture tile in metres
-    const addBox = (x, z, w, d, h, color) => {
-      const x0 = x - w / 2, x1 = x + w / 2, z0 = z - d / 2, z1 = z + d / 2;
-      const c = new THREE.Color(color), roof = c.clone().multiplyScalar(0.72);
-      const uo = Math.floor(R() * 8) / 8, vo = 0;
-      const face = (pts, n, uv, col) => {
-        const b = P.length / 3;
-        for (const p of pts) P.push(...p);
-        for (let k = 0; k < 4; k++) { Nn.push(...n); Cc.push(col.r, col.g, col.b); }
-        U.push(...uv);
-        I.push(b, b + 1, b + 2, b, b + 2, b + 3);
-      };
-      const hv = h / T + vo;
-      face([[x1, 0, z1], [x1, 0, z0], [x1, h, z0], [x1, h, z1]], [1, 0, 0], [uo, vo, uo + d / T, vo, uo + d / T, hv, uo, hv], c);
-      face([[x0, 0, z0], [x0, 0, z1], [x0, h, z1], [x0, h, z0]], [-1, 0, 0], [uo, vo, uo + d / T, vo, uo + d / T, hv, uo, hv], c);
-      face([[x0, 0, z1], [x1, 0, z1], [x1, h, z1], [x0, h, z1]], [0, 0, 1], [uo, vo, uo + w / T, vo, uo + w / T, hv, uo, hv], c);
-      face([[x1, 0, z0], [x0, 0, z0], [x0, h, z0], [x1, h, z0]], [0, 0, -1], [uo, vo, uo + w / T, vo, uo + w / T, hv, uo, hv], c);
-      face([[x0, h, z1], [x1, h, z1], [x1, h, z0], [x0, h, z0]], [0, 1, 0], [0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002], roof);
-      // parapet + water tank + stair room
-      if (R() < 0.27) tanks.push(paint(cyl(0.7, 0.7, 1.3, 10, x - w * 0.25 + R() * w * 0.4, h + 0.65, z - d * 0.2 + R() * d * 0.3), 0x1a1a1a));
-      if (R() < 0.18) extras.push(paint(box(2.5, 2.6, 3, x + (R() - 0.5) * w * 0.4, h + 1.3, z + (R() - 0.5) * d * 0.4), roof.getHex()));
-    };
-    // front row (faces the road)
-    for (let z = -ZEND - 280; z < ZEND + 280;) {
-      const w = 9 + R() * 14, d = 10 + R() * 10;
-      if ((z + w > C.SETU_Z - 19 && z < C.SETU_Z + 19) || (z + w > -ZEND - 14 && z < -ZEND + 14)) { z += w + 2; continue; }
-      const west = z < -630;
-      if (R() < (west ? 0.24 : 0.13)) { z += w + 14; continue; }
-      if (insideMaidan(C.SLOPE_C - 16, z + w / 2, 6) || Math.abs(z+w/2-C.pmchZ(C.SLOPE_C - 16)) < 15) { z += w + 4; continue; }
-      const floors = R() < (west ? 0.025 : 0.075) ? 5 + ((R() * 3) | 0) : 1 + ((R() * (west ? 3 : 5)) | 0);
-      addBox(C.CITY_WALL - 3.5 - d / 2 - R() * (west ? 37 : 20), z + w / 2, d, w, floors * 3.15 + 0.45, pick(pal));
-      z += w + 2 + R() * 6;
-    }
-    // deeper city
-    for (let x = -67; x > -535; x -= 32 + R() * 14) {
-      for (let z = -ZEND - 400; z < ZEND + 400;) {
-        const w = 12 + R() * 22, d = 12 + R() * 14;
-        if (R() < 0.18 || (z + w > C.SETU_Z - 19 && z < C.SETU_Z + 19) || (z + w > -ZEND - 16 && z < -ZEND + 16)) { z += w; continue; }
-        if (insideMaidan(x - 16, z + w / 2, 13) || (x > C.PMCH_RAMP.end - 13 && Math.abs(z+w/2-C.pmchZ(x-16)) < 16)) { z += w + 8; continue; }
-        const far = Math.min(1, (-x - 60) / 400);
-        const floors = R() < 0.05 + far * 0.10 ? 6 + ((R() * 5) | 0) : 1 + ((R() * 5) | 0);
-        addBox(x + (R() - 0.5) * 6, z + w / 2, d, w, floors * 3.1 + 0.6, pick(pal));
-        z += w + 2 + R() * 6;
-      }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(Cc, 3));
-    g.setIndex(I);
-    addC(new THREE.Mesh(g, mat), { receive: true, shadow: false });
-    addC(new THREE.Mesh(merge([...tanks, ...extras]), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 })));
+  // ---------- city: the mohalla behind the embankment (src/city-houses.js) ----------
+  buildDefaultCity(scene, W, quality, { onNight });
 
-    // unipole hoardings: tall single-pole boards at the foot of the embankment, readable from the road (local-style ads, made-up businesses)
-    const ads = [
-      ['पटना का अपना स्वाद', 'LITTI CHOKHA · 24 घंटे', '#0e5a2c', '#ffe9b0'],
-      ['IIT-JEE / NEET 2027', 'BORING ROAD · ADMISSION OPEN', '#b3121b', '#ffffff'],
-      ['गंगा व्यू रेस्टोरेंट', 'FAMILY DINING · AC HALL', '#0f2f5c', '#ffd75e'],
-      ['खाजा · तिलकुट · लाई', 'SINCE 1962 · PATNA CITY', '#6a1b5a', '#ffe08a'],
-      ['BIHAR TOURISM', 'घूमिए अपना बिहार', '#c0581b', '#ffffff'],
-      ['सड़क सुरक्षा, जीवन रक्षा', 'हेलमेट पहनें · सीट बेल्ट लगाएं', '#f2c418', '#1a1a1a'],
-      ['PATNA SILKS', 'WEDDING COLLECTION · KANKARBAGH', '#7a1f10', '#ffd27a'],
-      ['छठ महापर्व की शुभकामनाएँ', 'गंगा घाट · स्वच्छ रखें', '#a3165a', '#fff2a8'],
-    ];
-    const deva = '"Kohinoor Devanagari", "Noto Sans Devanagari", "Devanagari Sangam MN", Arial, sans-serif';
-    ads.forEach(([a, b, bg, fg], i) => {
-      const t = TX.signTexture([a, b], { w: 768, h: 384, bg, fg, border: fg, font: (k) => k === 0 ? `bold 76px ${deva}` : `bold 40px ${deva}` });
-      const m = new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.7 });
-      onNight((n) => { m.emissiveIntensity = n * 0.75; });
-      const geos = [], frames = [];
-      for (let z = -ZEND + 60 + i * 140; z < ZEND; z += 1120) {
-        const x = C.SLOPE_C - 3, top = 9 + R() * 3, base = -C.EMB, ang = Math.PI / 2 + (z % 2 ? 0.45 : -0.45);
-        const pg = new THREE.PlaneGeometry(13, 6.5); pg.rotateY(ang); pg.translate(x, top, z); geos.push(pg);
-        const back = new THREE.PlaneGeometry(13, 6.5); back.rotateY(ang + Math.PI); back.translate(x - Math.sin(ang) * 0.35, top, z - Math.cos(ang) * 0.35); geos.push(back);
-        const fr = box(13.4, 6.9, 0.25, 0, 0, 0); fr.rotateY(ang - Math.PI / 2 + Math.PI / 2); fr.translate(x - Math.sin(ang) * 0.17, top, z - Math.cos(ang) * 0.17); frames.push(paint(fr, 0x2c2c2c));
-        frames.push(paint(cyl(0.45, 0.6, top - base, 10, x - Math.sin(ang) * 0.6, (top + base) / 2, z - Math.cos(ang) * 0.6), 0x8a8e92));
-        // lamp bar under the board
-        frames.push(paint(box(0.2, 0.15, 12, x + Math.sin(ang) * 0.9, top - 3.6, z).rotateY(0), 0x222222));
-        pools.push(decal(x, z, base + 0.05, 10, 10, 0, 0xffffff, 0.15));
-      }
-      add(new THREE.Mesh(merge(geos), m));
-      add(new THREE.Mesh(merge(frames), metal), { shadow: true });
-    });
-  }
+  cityGreenBelt(scene, add);
 
   addGandhiMaidan(scene, W);
+  addGolghar(scene,W);
+  riverfrontFurniture(scene, W);
 
   // ---------- Kurji / LCT riverfront seating and planting ----------
   {
@@ -729,14 +681,16 @@ export function buildWorld(scene, quality = {}) {
   {
     const spots = [];
     for (let z = -RE + 4; z < RE; z += 9 + R() * 4) spots.push([-14.4, z, 1, true]);
-    for (let z = -ZEND - 200; z < ZEND + 200; z += 4 + R() * 8) if (R() < 0.75) spots.push([C.SLOPE_C - 1 - R() * 5, z, 1.25, false, -C.EMB]);
+    for (let z = -ZEND - 200; z < ZEND + 200; z += 3 + R() * 3.5) if (R() < 0.92) spots.push([C.SLOPE_C - 9.5 - R() * 4.5, z, 1.55 + R() * 0.45, false, -C.EMB]);
+    for (let z = -ZEND - 200; z < ZEND + 200; z += 6 + R() * 8) if (R() < 0.7) spots.push([FRONT_X + 2.5 + R() * 2, z, 1.0 + R() * 0.4, false, -C.EMB]);
+    for (let z = -ZEND - 200; z < C.VIADUCT_START - 8; z += 7 + R() * 10) if (R() < 0.6) { const x = C.SLOPE_C + 2 + R() * 11; spots.push([x, z, 0.55 + R() * 0.3, false, slopeY(x)]); }
     for (let z = -ZEND - 200; z < ZEND + 200; z += 9 + R() * 14) if (R() < 0.5) spots.push([C.SLOPE_R + 6 + R() * 40, z, 1.1, false, -C.EMB]);
     for (let i = 0; i < 900; i++) spots.push([C.SLOPE_C - 10 - R() * 520, (R() - 0.5) * (2 * ZEND + 800), 1.2, false, -C.EMB]);
     for (let z = -ME + 10; z < ME; z += 24 + R() * 10) spots.push([(R() - 0.5) * 0.4, z, 0.55, false, 0.26]);
     // keep trees out from under the flyovers, the JP Setu approach and its railway viaduct
     for (let i = spots.length - 1; i >= 0; i--) {
       const [x, z] = spots[i];
-      if ((x < -30 && Math.abs(z + ZEND) < 15) || (x > 30 && z < -ZEND + 12 && z > -ZEND - 1700) || (Math.abs(x) > 2 && Math.abs(z - C.SETU_Z) < 15) || (x > 30 && underBridge(x, z))) spots.splice(i, 1);
+      if ((x < FRONT_X + 2 && cityBlocked(x, z)) || (x < -30 && Math.abs(z + ZEND) < 15) || (x > 30 && z < -ZEND + 12 && z > -ZEND - 1700) || (Math.abs(x) > 2 && Math.abs(z - C.SETU_Z) < 15) || (x > 30 && underBridge(x, z))) spots.splice(i, 1);
     }
     // far: camera-facing impostor cards (rendered from the real tree); near: the real tree mesh
     const T = A.tree, n = spots.length;
@@ -772,8 +726,24 @@ export function buildWorld(scene, quality = {}) {
     });
     M.forEach((m, i) => imp.setMatrixAt(i, m));
     add(imp, { receive: false });
-    const K = quality.ultra ? 14 : quality.high ? 7 : quality.low ? 2 : 4;
-    const near = T.parts.map((p) => { const m = new THREE.InstancedMesh(p.geo, p.mat, K); m.castShadow = true; m.receiveShadow = p.key !== 'leaves'; m.frustumCulled = false; m.count = 0; scene.add(m); return m; });
+    const K = quality.ultra ? 16 : quality.high ? 9 : quality.low ? 2 : 6;
+    const time = {value:0}; onTick(t=>{time.value=t;});
+    const leafColor = new THREE.Color(), treeRandom=rng(3723);
+    const greens = spots.map(()=>leafColor.setHSL(.215+treeRandom()*.033,.09+treeRandom()*.12,.81+treeRandom()*.108).clone());
+    greens.forEach((color,i)=>imp.setColorAt(i,color));
+    const near = T.parts.map(p=>{
+      const mat=p.mat.clone();
+      if (p.key!=='trunk') foliageWind(mat,time,wet);
+      const m=new THREE.InstancedMesh(p.geo,mat,K);
+      if(p.key!=='trunk') {
+        m.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking,
+          alphaMap:mat.alphaMap,alphaTest:mat.alphaTest,side:mat.side});
+        foliageWind(m.customDepthMaterial,time,wet);
+      }
+      m.castShadow=true;m.receiveShadow=p.key!=='leaves';m.frustumCulled=false;m.count=0;scene.add(m);
+      m.userData.leaves=p.key==='leaves';
+      return m;
+    });
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
     let last = null, lastFx = 1e9, lastFz = 1e9;
     W.treeFocus = (fx, fz) => {
@@ -784,36 +754,23 @@ export function buildWorld(scene, quality = {}) {
       for (let i = 0; i < n; i++) { const e = M[i].elements, dz = e[14] - fz; if (Math.abs(dz) > 68) continue; cand.push([Math.hypot(e[12] - fx, dz) - (last?.includes(i) ? 5 : 0), i]); }
       cand.sort((a, b) => a[0] - b[0]);
       last = cand.slice(0, K).filter((c) => c[0] < 68).map((c) => c[1]);
-      last.forEach((i, j) => { for (const m of near) m.setMatrixAt(j, M[i]); imp.setMatrixAt(i, zero); });
-      for (const m of near) { m.count = last.length; m.instanceMatrix.needsUpdate = true; }
+      last.forEach((i,j)=>{
+        for (const m of near) {
+          m.setMatrixAt(j,M[i]);
+          if(m.userData.leaves) m.setColorAt(j,greens[i]);
+        }
+        imp.setMatrixAt(i,zero);
+      });
+      for (const m of near) { m.count = last.length; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
       imp.instanceMatrix.needsUpdate = true;
     };
   }
 
-  // ---------- gantry signs + speed limit signs ----------
+  addRouteSigns(W,{add,onNight});
+  detailRotaries(W,{add,lineMat,metal,asphMat});
+
+  // ---------- roadside regulatory signs ----------
   {
-    const frame = [];
-    const mk = (z, dir, lines, bg = '#135685') => {
-      const xs = dir > 0 ? [1.9, 12.3] : [-12.3, -1.9], xc = (xs[0] + xs[1]) / 2;
-      for (const x of xs) frame.push(paint(box(0.3, 7.6, 0.3, x, 3.8, z), 0xffffff));
-      frame.push(paint(box(11, 0.3, 0.3, xc, 7.5, z + dir * 0.4), 0xffffff));
-      const t = TX.signTexture(lines, { w: 1024, h: 300, bg, fg: '#ffffff', font: (k) => k === 0 ? 'bold 84px "Kohinoor Devanagari", "Noto Sans Devanagari", Arial, sans-serif' : 'bold 74px "Helvetica Neue", Arial, sans-serif' });
-      const m = new THREE.MeshBasicMaterial({ map: t, toneMapped: false });
-      onNight((n) => m.color.setScalar(0.85 + n * 0.25));
-      const g = new THREE.PlaneGeometry(9, 2.65); if (dir > 0) g.rotateY(Math.PI); g.translate(xc, 6.4, z);
-      add(new THREE.Mesh(g, m));
-      const back = new THREE.PlaneGeometry(9, 2.65); if (dir < 0) back.rotateY(Math.PI); back.translate(xc, 6.4, z + dir * 0.02);
-      add(new THREE.Mesh(back, new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.6 })));
-      W.addOBB(xs[0], z, 0.25, 0.25); W.addOBB(xs[1], z, 0.25, 0.25);
-    };
-    mk(-1310, 1, ['गांधी मैदान  ·  पी.एम.सी.एच.', 'GANDHI MAIDAN  ·  PMCH   ↑'], '#0e583c');
-    mk(-748, 1, ['गांधी मैदान', 'GANDHI MAIDAN   ↑']);
-    mk(-274, 1, ['पी.एम.सी.एच.  ·  गायघाट', 'PMCH   ↗   GAIGHAT   ↑']);
-    mk(650, 1, ['गायघाट  ·  दीदारगंज', 'GAIGHAT  ·  DIDARGANJ   ↑'], '#0d563c');
-    mk(1110, -1, ['पी.एम.सी.एच.  ·  गांधी मैदान', 'PMCH  ·  GANDHI MAIDAN   ↑'], '#0d563c');
-    mk(250, -1, ['दीघा  ·  कुर्जी', 'DIGHA  ·  KURJI   ↑']);
-    mk(-1045, -1, ['दीघा  ·  अटल पथ', 'DIGHA  ·  ATAL PATH   ↑'], '#0d563c');
-    add(new THREE.Mesh(merge(frame), metal), { shadow: true });
     // speed limit roundels
     const st = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(64, 64, 60, 0, 7); g.fill(); g.lineWidth = 14; g.strokeStyle = '#d21a1a'; g.beginPath(); g.arc(64, 64, 54, 0, 7); g.stroke(); g.fillStyle = '#111'; g.font = 'bold 56px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('60', 64, 68); return TX.tex(c, { repeat: false }); })();
     const sm = new THREE.MeshBasicMaterial({ map: st, transparent: true, alphaTest: 0.5 });
@@ -862,9 +819,13 @@ export function buildWorld(scene, quality = {}) {
   // ---------- boats on the Ganga ----------
   {
     const boat = countryBoat();
-    const nb = 14 + C.GHATS.length * 3, bm = new THREE.InstancedMesh(boat, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }), nb);
+    const moving = 14, nb = moving + C.GHATS.length * 3, bm = new THREE.InstancedMesh(boat, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }), nb);
     const boats = [];
-    for (let i = 0; i < 14; i++) boats.push({ x: C.WATER_X + 75 + R() * 490, z: (R() - 0.5) * 2600, v: (R() - 0.5) * 2.5, ph: R() * 6 });
+    for (let i = 0; i < moving; i++) boats.push({ x: C.WATER_X + 62 + R() * 360, z: (R() - 0.5) * 2700, v: (i % 3 === 0 ? -1 : 1) * (1.3 + R() * 2.2), ph: R() * 6 });
+    const wakeTexture = TX.wakeTexture();
+    const wake = new THREE.InstancedMesh(new THREE.PlaneGeometry(9,24).rotateX(-Math.PI/2),
+      new THREE.MeshBasicMaterial({ map:wakeTexture, color:0xafa794, opacity:.38, transparent:true, depthWrite:false }), moving);
+    wake.name = 'Country boat wakes'; wake.frustumCulled = false; add(wake);
     // a few boats pulled up on the shore by each ghat
     for (const gh of C.GHATS) for (let k = 0; k < 3; k++) boats.push({ x: C.shoreAt(gh.z - 10 + k * 7) - 1 + k * 0.5, z: gh.z - 10 + k * 7, v: 0, ph: k, beached: true });
     tetherNaav(scene, boats);
@@ -880,9 +841,13 @@ export function buildWorld(scene, quality = {}) {
         o.position.set(b.x, C.WATER_Y + 0.15 + (b.beached ? 0.1 : Math.sin(t * 1.3 + b.ph) * 0.08), b.z);
         o.rotation.set(Math.sin(t * 0.9 + b.ph) * 0.03, b.v > 0 ? 0 : Math.PI, Math.sin(t * 1.1 + b.ph) * 0.04);
         o.updateMatrix(); bm.setMatrixAt(i, o.matrix);
+        if (i < moving) {
+          o.position.set(b.x,C.WATER_Y+.018,b.z-Math.sign(b.v)*13);
+          o.rotation.set(0,b.v>0?0:Math.PI,0); o.updateMatrix(); wake.setMatrixAt(i,o.matrix);
+        }
         lp.set([b.x, C.WATER_Y + 1.9, b.z + (b.v > 0 ? -1 : 1)], i * 3);
       });
-      bm.instanceMatrix.needsUpdate = true; lg.attributes.position.needsUpdate = true;
+      bm.instanceMatrix.needsUpdate = true; wake.instanceMatrix.needsUpdate = true; lg.attributes.position.needsUpdate = true;
     });
   }
 
@@ -924,7 +889,13 @@ export function buildWorld(scene, quality = {}) {
     if (x >= 22 && x < 22 + C.GHAT_N * C.GHAT_RUN) for (const gh of C.GHATS) if (Math.abs(z - gh.z) < gh.len / 2) { const i = Math.floor((x - 22) / C.GHAT_RUN); return 0.18 - i * C.GHAT_STEP; }
     if (x > 22.2) {
       if (x < C.SLOPE_R && z < C.VIADUCT_START) return 0.18 - (x - 22.2) / (C.SLOPE_R - 22.2) * (C.EMB + 0.18);
-      return C.floodHeight(x, z);
+      const g = floodGrids.find(c => x >= c.x0 && x <= c.x1 && z >= c.z0 && z <= c.z1);
+      if (!g) return C.floodHeight(x,z);
+      const gx=(x-g.x0)*g.nx/(g.x1-g.x0), gz=(z-g.z0)*g.nz/(g.z1-g.z0);
+      const i=Math.min(g.nx-1,Math.floor(gx)), j=Math.min(g.nz-1,Math.floor(gz));
+      const tx=gx-i,tz=gz-j,k=j*(g.nx+1)+i;
+      const a=g.p.getY(k), b=g.p.getY(k+1), c=g.p.getY(k+g.nx+1), d=g.p.getY(k+g.nx+2);
+      return tx+tz<=1 ? a+(b-a)*tx+(c-a)*tz : d+(c-d)*(1-tx)+(b-d)*(1-tz);
     }
     if (x < -16.3) return z < C.VIADUCT_START && x > C.SLOPE_C ? 0.18 - (-16.3 - x) / (-16.3 - C.SLOPE_C) * (C.EMB + 0.18) : -C.EMB;
     if (Math.abs(z) < RE && ((x > 12.75 && x < 22.2) || (x < -12.75 && x > -16.2))) return 0.18;

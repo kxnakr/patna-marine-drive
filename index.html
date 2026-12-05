@@ -43,6 +43,12 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #zone{font:900 italic 34px/1 var(--disp);text-shadow:0 3px 0 #000,0 0 20px rgba(0,0,0,.7)}
 #zoneSub{font:700 11px var(--body);letter-spacing:.32em;text-transform:uppercase;color:var(--acc);margin-top:6px;text-shadow:0 1px 0 #000}
 #clock{position:absolute;right:26px;top:20px;font:800 18px var(--body);letter-spacing:.12em;text-shadow:0 2px 0 #000}
+#wanted{position:absolute;right:26px;top:72px;text-align:right;padding:7px 10px 8px;background:#0b111ae8;border-right:3px solid #e0a954;border-radius:3px}
+#wantedStars{display:flex;gap:2px;justify-content:flex-end;font-size:19px;line-height:1.15}
+#wantedStars span{color:#647182}
+#wantedStars .lit{color:#ffce7c}
+#wantedState{display:block;margin-top:3px;font:650 10px var(--body);letter-spacing:.09em;text-transform:uppercase;color:#d7e0e8}
+#wanted[data-state="Searching"] #wantedStars .lit{color:#b5c8dd}
 #prompt{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);font:700 14px var(--body);letter-spacing:.14em;
   background:rgba(0,0,0,.65);padding:9px 16px;border-left:3px solid var(--acc);opacity:0;transition:opacity .2s;text-transform:uppercase}
 #toast{position:absolute;left:22px;top:20px;max-width:520px;font:600 14px/1.4 var(--body);background:rgba(0,0,0,.7);padding:10px 14px;
@@ -61,20 +67,23 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
   <h1>GANGA <span>PATH</span></h1>
   <p>Drive Patna’s J.P. Ganga Path from Digha toward Didarganj. Pull over by the chai stalls at LCT Ghat or switch to the drone for a view over the Ganga.</p>
   <div class="go">Click to drive</div>
-  <a id="mapSwitch" class="mapSwitch" href="?map=real">Real-scale map: the full 21 km from OpenStreetMap →</a>
-  <script>{ const a = document.getElementById('mapSwitch'), real = new URLSearchParams(location.search).get('map') === 'real';
-    if (real) { a.href = location.pathname; a.textContent = '← Back to the compact 3 km drive'; }
+  <a id="mapSwitch" class="mapSwitch" href="?map=compact">Compact 3 km drive →</a>
+  <script>{ const a = document.getElementById('mapSwitch'), real = new URLSearchParams(location.search).get('map') !== 'compact';
+    if (!real) { a.href = location.pathname; a.textContent = '← Back to the real-scale map: the full 21 km from OpenStreetMap'; }
     a.addEventListener('click', (e) => e.stopPropagation()); }</script>
   <div class="keys">
     <div><b>W</b><b>S</b>accelerate / brake</div>
     <div><b>A</b><b>D</b>steer</div>
     <div><b>␣</b>handbrake · jump</div>
-    <div><b>F</b>get out / hijack</div>
-    <div><b>⇧</b>run on foot</div>
+    <div><b>F</b>get in / out</div>
+    <div><b>⇧</b>sprint · <b>Alt</b>jog</div>
+    <div><b>Ctrl</b>crouch</div>
     <div><b>C</b>chase · drone · cinematic</div>
     <div><b>V</b>first person</div>
     <div><b>T</b>day · sunset · night</div>
-    <div><b>H</b>horn · <b>M</b>sound</div>
+    <div><b>Y</b>clear · monsoon · fog</div>
+    <div><b>H</b>horn · <b>N</b>sound</div>
+    <div><b>M</b>map · set waypoint</div>
     <div><b>R</b>reset to road</div>
     <div><b>Mouse</b>look around</div>
   </div>
@@ -85,6 +94,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
   <div id="zoneBox"><div id="zone"></div><div id="zoneSub"></div></div>
   <div id="speedo"><span id="spd">0</span><small>KM/H</small><div id="barWrap"><div id="spdBar"></div></div><div id="vehName">SUV</div></div>
   <div id="clock"></div>
+  <div id="wanted" class="hidden" role="status" aria-live="polite"><div id="wantedStars" aria-hidden="true"><span>★</span><span>★</span><span>★</span><span>★</span><span>★</span></div><span id="wantedState"></span></div>
   <div id="tip">Tab · controls</div>
   <div id="prompt"></div>
   <div id="toast"></div>
@@ -94,10 +104,11 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
   <div class="keys">
     <div><b>W</b>/<b>S</b> gas · brake</div><div><b>A</b>/<b>D</b> steer</div>
     <div><b>␣</b> handbrake / jump</div><div><b>F</b> exit · enter · hijack</div>
-    <div><b>⇧</b> run</div><div><b>C</b> camera · <b>V</b> first person</div>
-    <div><b>T</b> day · sunset · night</div><div><b>R</b> reset</div>
-    <div><b>H</b> horn</div><div><b>M</b> sound</div>
-    <div><b>E</b> / click punch</div><div><b>Tab</b> this help</div>
+    <div><b>⇧</b> sprint · <b>Alt</b> jog · <b>Ctrl</b> crouch</div><div><b>C</b> camera · <b>V</b> first person</div>
+    <div><b>T</b> day · sunset · night</div><div><b>Y</b> weather</div><div><b>R</b> reset</div>
+    <div><b>H</b> horn</div><div><b>N</b> sound</div><div><b>M</b> map</div>
+    <div><b>E</b> / click punch</div><div><b>Esc</b> cancel approach</div>
+    <div><b>Tab</b> controls</div><div><b>F3</b> inspect movement</div>
   </div>
 </div>
 <script type="module" src="./src/main.js"></script>

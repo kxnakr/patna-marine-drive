@@ -23,15 +23,36 @@ export const VIADUCT_START = -175;        // compressed alignment, starting near
 export function shoreAt(z) {
   return WATER_X + 22 + Math.sin(z * 0.0055 + 0.8) * 22 + Math.sin(z * 0.016) * 9;
 }
-export function floodHeight(x, z) {
+function floodGrade(x, z) {
   const t = Math.max(0, (x - SLOPE_R) / (shoreAt(z) - SLOPE_R));
   const ripples = Math.sin(z * 0.048 + x * 0.07) * 0.13 * Math.max(0, 1 - t);
   return Math.max(WATER_Y - 1.0, -EMB - t * 0.7 - Math.max(0, t - 1) * 2.4 + ripples);
 }
+export const DIARA_POOLS = [
+  [122,-952,18,29], [138,-878,13,25], [127,126,18,36], [134,214,20,30], [129,1321,17,36],
+].map(([x,z,rx,rz])=>({x,z,rx,rz,y:floodGrade(x,z)-.26}));
+
+export function poolRadius(x,z,pool) {
+  const u=(x-pool.x)/pool.rx, v=(z-pool.z)/pool.rz;
+  if (Math.abs(u)>1.55 || Math.abs(v)>1.55) return 2;
+  const a=Math.atan2(v,u);
+  return Math.hypot(u,v)/(1+.20*Math.sin(a*3+pool.z*.031)+.095*Math.sin(a*5+pool.x));
+}
+
+export function floodHeight(x,z) {
+  let y=floodGrade(x,z);
+  for (const pool of DIARA_POOLS) {
+    const r=poolRadius(x,z,pool);
+    const by=pool.y-.54+.85*r*r;
+    if (r<1.28) y=Math.min(y,by);
+  }
+  return y;
+}
+
 export const GHAT_STEP = 0.34, GHAT_RUN = 0.72, GHAT_N = Math.ceil((EMB + 0.18) / 0.34);
 
 export const ZONES = [   // real order, west -> east
-  { z: -1500, name: 'Digha Ghat · JP Setu' },
+  { z: -1500, name: 'Digha Golambar · JP Setu' },
   { z: -1080, name: 'Kurji' },
   { z: -820, name: 'LCT Ghat' },
   { z: -600, name: 'Collectorate Ghat' },
@@ -45,7 +66,8 @@ export const ZONES = [   // real order, west -> east
 export function zoneAt(z, x = 0) {
   if (x < -20 && x > PMCH_RAMP.end && Math.abs(z - pmchZ(x)) < PMCH_RAMP.halfWidth + 1) return 'PMCH access ramp';
   if (Math.abs(z + ZEND) < 20 && x > 60) return 'JP Setu → Sonpur';
-  if (Math.abs(z + ZEND) < 20 && x < -60) return 'Atal Path';
+  if (Math.abs(z + ZEND) < 20 && x < -60) return 'Atal Path → R Block';
+  if (z < -ZEND - RING_OUT && Math.abs(x) < 12) return 'Patli Path → AIIMS';
   if (Math.abs(z - (ZEND - 64)) < 30 && (x > 60 || x < -60)) return 'Mahatma Gandhi Setu';
   let best = ZONES[0];
   for (const zn of ZONES) if (Math.abs(zn.z - z) < Math.abs(best.z - z)) best = zn;
@@ -77,7 +99,7 @@ export const CHECKPOINTS = [-730, 610];
 // ---------- real connections at the two ends ----------
 // Digha roundabout (west, z = -ZEND): four arms like the real one.
 //   +z Ganga Path, +x JP Setu (Digha–Sonpur rail-cum-road bridge: road on top of a steel truss, railway inside),
-//   -x Atal Path flyover into the city, -z Digha road stub.
+//   -x Atal Path flyover toward R Block, -z compressed Patli Path approach toward AIIMS.
 export const JP_HW = 5.6;                 // half width of the JP Setu road deck (2 lanes + kerbs)
 export const JP_DECK = 10;                // road level on the truss (embankment top = 0, river = WATER_Y)
 export const JP_TRUSS0 = 300;             // truss starts here; the approach viaduct climbs from the ring

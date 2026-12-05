@@ -17,7 +17,7 @@
   - Ashok Leyland truck by asrafullislamsiam
   - Indian blue city bus by SuitableEar8187
 
-  - "Mahindra Scorpio" by unitygtt34 (Sketchfab, CC BY 4.0): the classic Scorpio used as the 'ScorpioS11' player car and occasional traffic SUV, in `assets/models/cars/ScorpioS11.glb`. We matched it by eye to the uncredited `old/Scorpio.glb` and did not compare files. The material names (`Mat_landstal_*`) suggest it started as a GTA San Andreas mod, so the uploader may not be the original modeller. Check this before publishing. Its paint, trim, chrome and glass are re-finished in code (`src/scorpio-s11.js`). The HSRP number plates, plate textures and lamp glow shapes are original to this project. The registration number is fictional.
+  - Mahindra Scorpio Classic S11 (Stealth Black) is an editable Blender model made for this project, exported at two detail levels. The [Mahindra Scorpio Classic brochure](https://auto.mahindra.com/on/demandware.static/-/Sites-amc-Library/default/dw560e60c0/SCRC/Scorpio-Classic-Brochure_SV.pdf) and [S11 exterior photos](https://www.carwale.com/mahindra-cars/scorpio/images/scorpio-classic-left-rear-three-quarter-423783/) were visual references. The registration number is fictional.
 
   The auto-rickshaw (Auto) and e-rickshaw (Erick) are original models built in Blender for this project. The JP Setu, Atal Path, Gandhi Setu and train are built in code.
 
@@ -50,6 +50,7 @@ These are retargeted onto the avatars above; only the skeleton motion is used, r
 ## Poly Haven (CC0)
 - Tree: tree_small_02 by Rico Cilliers (thinned LOD1)
 - Textures: asphalt_02, brick_pavement_02, concrete_pavers_02, brushed_concrete, coast_sand_01, grass_ground, concrete_wall_001, beige_wall_001
+- City-side mud (`assets/tex/city/`, 1k diffuse): dry_mud_field_001 (Rob Tuytel, Rico Cilliers), dry_ground_01 (Rob Tuytel), brown_mud_02 (Rob Tuytel)
 - HDRIs: kloppenheim_02_puresky, kloppenheim_06_puresky. The visible sky textures are graded crops of these panoramas. The reflection atlases combine their lighting with a capture of the local 3D street. The roadside tree LOD and foliage cards derive from tree_small_02.
 
 Before publishing, check the Free Standard licence terms for the three avatars that use it.
@@ -63,3 +64,12 @@ The geographic reconstruction follows the [BSRDCL JP Ganga Path feasibility repo
 ## OpenStreetMap (real-scale map, `?map=real`)
 
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The files in `assets/osm/` are a derived database: the JP Ganga Path carriageways, building footprints and tags, streets, named shops and amenities, ghats, places, bridges and landcover, projected to local metres by `tools/osm/build.mjs` from data downloaded through the Overpass API by `tools/osm/fetch.mjs`. That derived data is under the ODbL too. Building footprints where OSM has none come from the [Microsoft Global ML Building Footprints](https://github.com/microsoft/GlobalMLBuildingFootprints) (© Microsoft, ODbL 1.0), fetched by `tools/osm/fetch-msb.mjs`; an OSM footprint always takes precedence where both exist. Building heights without a height or `building:levels` tag (and Microsoft footprints without a height estimate), the procedural infill (only used with `?fill=1` or when no footprint data is present) buildings along the real street grid, and shop facades for POIs without a mapped footprint are estimates made by the game. They are not OSM data.
+
+## Compact junctions and signs
+
+The [BSRDCL alignment drawings](https://bsrdcl.bihar.gov.in/Document/Drawing_Volume_III_Part1_Stretch_A_B_C.pdf#page=6) informed local destinations and connectors. The blue [J.P. Ganga Path gantry photographed in Patna](https://navbharattimes.indiatimes.com/state/bihar/patna/7-km-ganga-driveway-digha-sabhyata-dwar-patna-become-a-world-class-tourist-hub-know-what-will-be-special/articleshow/129732005.cms) and the included Digha visual reference informed the new sign and island geometry. The signs are original redraws for the simulation. Roundabout dimensions and approach lengths are adapted to its compact layout.
+
+The original Golghar model uses the profile and height described by [Bihar Tourism](https://tourism.bihar.gov.in/in/en/home/destinations/patna/gol-ghar). The authored Sudha booths reference [Bihar State Milk Co-operative Federation](https://comfed.bihar.gov.in/overview) branding.
+
+## Patna mohalla (city side)
+The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin) and the grill texture are procedural, drawn in code (`src/city-atlas.js`, `src/city-houses.js`). The ground blends the CC0 Poly Haven mud textures listed above (`src/city-ground.js`).

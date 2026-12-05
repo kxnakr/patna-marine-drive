@@ -61,16 +61,32 @@ export function buildStreets(streets, T, groundAt) {
 
 // ---------------------------------------------------------------- buildings
 // rec: { pts (CCW), h, type, name, osm }
-function extrude(T, b, col, base = GROUND - 0.4) {
-  const pts = b.pts, n = pts.length, top = GROUND + b.h;
+// far LOD: one quad per wall, whole bays per wall (no stretching), inset `inset` m so the near detail
+// (src/realmap/houses.js, built at the true footprint) covers it without a swap
+export function insetRing(pts, d) {
+  const n = pts.length; if (!d) return pts;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const p = pts[(i + n - 1) % n], c = pts[i], q = pts[(i + 1) % n];
+    const l1 = Math.hypot(c[0] - p[0], c[1] - p[1]) || 1, l2 = Math.hypot(q[0] - c[0], q[1] - c[1]) || 1;
+    // outward normals of the two edges (CCW): (dz, -dx)
+    const n1x = (c[1] - p[1]) / l1, n1z = -(c[0] - p[0]) / l1, n2x = (q[1] - c[1]) / l2, n2z = -(q[0] - c[0]) / l2;
+    let mx = n1x + n2x, mz = n1z + n2z; const ml = Math.hypot(mx, mz);
+    if (ml < 1e-3) { out.push(c); continue; }
+    mx /= ml; mz /= ml; const k = Math.min(3, 1 / Math.max(0.35, mx * n1x + mz * n1z));
+    out.push([c[0] - mx * d * k, c[1] - mz * d * k]);
+  }
+  return out;
+}
+function extrude(T, b, col, base = GROUND - 0.4, inset = 0) {
+  const pts = insetRing(b.pts, inset), n = pts.length, top = GROUND + b.h - (inset ? 0.06 : 0);
   let cx = 0, cz = 0; for (const p of pts) { cx += p[0]; cz += p[1]; } cx /= n; cz /= n;
   const B = T.get(cx, cz, 'bld');
-  let s = 0;
-  const parapet = b.type === 4 || b.type === 7 ? 0 : 0.9;
+  const parapet = b.spec ? Math.max(0, b.spec.parapet - 0.08) : b.type === 4 || b.type === 7 ? 0 : 0.9;
   for (let i = 0; i < n; i++) {
     const [ax, az] = pts[i], [bx, bz] = pts[(i + 1) % n], L = Math.hypot(bx - ax, bz - az);
     if (L < 0.05) continue;
-    const u0 = s * U_PER_M, u1 = (s + L) * U_PER_M; s += L;
+    const bays = Math.max(1, Math.round(L / BAY)), u0 = ((i * 3) % 8) / 8, u1 = u0 + bays / 8;
     const want = [(bz - az) / L, 0, -(bx - ax) / L];     // outward for CCW (x, z)
     const v0 = (base - GROUND) * V_PER_M, v1 = (top + parapet - GROUND) * V_PER_M;
     B.quad([ax, base, az], [bx, base, bz], [bx, top + parapet, bz], [ax, top + parapet, az], want, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], col);
@@ -208,15 +224,16 @@ export function infill({ buildings, streets, land, road, R, citySide, maxDist = 
   return out;
 }
 
-export function buildBuildings(list, T, R, groundAt = null) {
+export function buildBuildings(list, T, R, groundAt = null, inset = 0) {
   const col = new THREE.Color(), tanks = [];
   for (const b of list) {
-    col.setHex(b.type === 5 ? (R() < 0.5 ? 0xf0e6d2 : 0xe6b36a) : b.type === 4 ? 0x9a978f : PALETTE[(R() * PALETTE.length) | 0]);
+    if (b.spec) col.setHex(b.spec.kind === 'shed' ? 0x9a978f : b.spec.kind === 'brick' ? 0xb27a5c : b.spec.kind === 'cement' ? 0xa9a59d : b.spec.paint);
+    else col.setHex(b.type === 5 ? (R() < 0.5 ? 0xf0e6d2 : 0xe6b36a) : b.type === 4 ? 0x9a978f : PALETTE[(R() * PALETTE.length) | 0]);
     col.multiplyScalar(0.9 + R() * 0.14);
     b.seed = Math.floor(R() * 4);
     let base = GROUND - 0.4; if (groundAt) for (const [x, z] of b.pts) base = Math.min(base, groundAt(x, z) - 0.4);
-    const [cx, cz] = extrude(T, b, col, base);
-    if ((b.type === 0 || b.type === 1 || b.type === 2) && R() < 0.62 && inside(b.pts, cx, cz)) tanks.push([cx + (R() - 0.5) * 2, GROUND + b.h, cz + (R() - 0.5) * 2]);
+    const [cx, cz] = extrude(T, b, col, base, b.noDetail ? 0 : inset);
+    if ((b.noDetail || !inset) && (b.type === 0 || b.type === 1 || b.type === 2) && R() < 0.62 && inside(b.pts, cx, cz)) tanks.push([cx + (R() - 0.5) * 2, GROUND + b.h, cz + (R() - 0.5) * 2]);
   }
   return tanks;
 }

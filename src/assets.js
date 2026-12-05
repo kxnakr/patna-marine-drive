@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { DRACOLoader } from '../lib/addons/DRACOLoader.js';
 import { GLTFLoader } from '../lib/addons/GLTFLoader.js';
 import { mergeGeometries } from '../lib/addons/BufferGeometryUtils.js';
-import { getBones, reach } from './rig.js';
+import { fallbackMotion, getBones, reach } from './rig.js';
 import * as SkeletonUtils from '../lib/addons/SkeletonUtils.js';
-import { SCORPIO_S11, Z_BLACK, finishScorpioS11, scorpioS11Lamps } from './scorpio-s11.js';
+import { waterNormal } from './tex.js';
+import { SCORPIO_S11, SCORPIO_S11_CABIN, Z_BLACK, finishScorpioS11 } from './scorpio-s11.js';
 
 // Real assets: Indian traffic pack (traffic.glb), scanned/modelled Indian people (skinned),
 // Mixamo clips (Xbot) retargeted onto them, Poly Haven PBR textures + HDRIs.
@@ -243,16 +244,22 @@ const CAR_FIX = {
 };
 
 // Cars that have a separate full-detail model in assets/models/cars/hi/
-const HI = ['Thar', 'Roxx', 'Fortuner', 'Creta', 'Scorpio', 'Baleno', 'Swift', 'Innova', 'Alto', 'Ertiga', 'Brezza', 'Truck', 'Bus'];
+const HI = [SCORPIO_S11, 'Thar', 'Roxx', 'Fortuner', 'Creta', 'Scorpio', 'Baleno', 'Swift', 'Innova', 'Alto', 'Ertiga', 'Brezza', 'Truck', 'Bus'];
 // Real car materials: clear-coated paint on the biggest painted surface, proper tinted glass, env reflections.
 const HI_GLASS = new THREE.MeshPhysicalMaterial({ ...glassOptions, clearcoat: 0.46, clearcoatRoughness: 0.16 });
 HI_GLASS.onBeforeCompile = glassPatch; HI_GLASS.customProgramCacheKey = () => 'car-glass-hi';
+const S11_GLASS = new THREE.MeshPhysicalMaterial({
+  ...glassOptions, name: 'glass_tint', color: 0x151c22, opacity: .735, roughness: .15,
+  envMapIntensity: .77, clearcoat: .32, clearcoatRoughness: .14,
+});
+S11_GLASS.onBeforeCompile = glassPatch; S11_GLASS.customProgramCacheKey = () => 'car-glass-s11';
 function polishCar(node, hi = false) {
   const noPaint = /veh_(Auto|Erick|Truck|Bus)/.test(node.name);   // these keep their own livery
   // Known paint slots in the authored GLBs. Avoid scanning every triangle when a car streams in.
   const bodyPaint = /^(primary(?:\.\d+)?|carpaint|body_paint)$/i;
   const tharPaint = /^aiStandardSurface(?:1|2|3|21|33|37|43|44)SG$/;
   const importedPaint = /(?:Legender_parts16SG|Attitude_Black_pbr_shader7)$/;
+  const classic = node.name === 'veh_' + SCORPIO_S11;
   const thar = node.name === 'veh_Thar' || node.name === 'veh_Roxx';
   const swap = new Map();
   node.traverse((o) => {
@@ -261,7 +268,16 @@ function polishCar(node, hi = false) {
     for (const tex of [m.map, m.normalMap, m.roughnessMap]) {
       if (tex?.image?.width >= 256) tex.anisotropy = hi ? 8 : 4;
     }
-    if (isGlass(m)) { o.material = hi ? HI_GLASS : GLASS; return; }
+    if (isGlass(m)) { o.material = classic ? S11_GLASS : hi ? HI_GLASS : GLASS; return; }
+    if (classic) {
+      m.userData.real = true;
+      if (m.name === 'carpaint') {
+        m.userData.paint = true;
+        m.envMapIntensity = .78;
+      }
+      if (m.transparent) { m.depthWrite = false; m.forceSinglePass = true; }
+      return;
+    }
     // The Dzire's sidewall texture is a white lettering mask: tyres read as toy wheels. Darken it to rubber.
     if (/^sidewall/i.test(m.name) && !m.userData.rubber) { m.userData.rubber = m.userData.real = true; m.color.setScalar(.11); m.roughness = .9; m.metalness = 0; }
     realMaterial(m);
@@ -275,8 +291,8 @@ function polishCar(node, hi = false) {
           userData: { paint: true }, name: m.name, color: m.color, map: m.map,
           normalMap: m.normalMap, roughness: thar ? .38 : THREE.MathUtils.clamp(m.roughness, .3, .42),
           // automotive paint: a dielectric base coat (light metallic flake) under a full, glass-smooth clear coat
-          roughnessMap: m.roughnessMap, metalness: .12, clearcoat: 1,
-          clearcoatRoughness: .045, specularIntensity: .5, envMapIntensity: 1, side: m.side,
+          roughnessMap: m.roughnessMap, metalness: thar ? .03 : .12, clearcoat: thar ? .81 : 1,
+          clearcoatRoughness: thar ? .115 : .045, specularIntensity: thar ? .39 : .5, envMapIntensity: thar ? .81 : 1, side: m.side,
         });
         if (thar && m.map) p.color.setRGB(.63, .73, .77);
         swap.set(m, p);
@@ -294,7 +310,9 @@ export function loadHi(name) {
     const h = g.scene.getObjectByName('veh_' + name) || g.scene, fx = CAR_FIX[name] || {};
     h.traverse((o) => { if (o.isMesh && fx[o.material.name]) Object.assign(o.material, fx[o.material.name]).userData.real = true; });
     h.updateMatrixWorld(true);
-    polishCar(h, true); A.veh[name].hi = h;
+    polishCar(h, true);
+    if (name === SCORPIO_S11) finishScorpioS11(h);
+    A.veh[name].hi = h;
   }).catch((e) => { delete _hiLoading[name]; console.warn('hi', name, e); });
 }
 async function loadVehicles() {
@@ -309,13 +327,13 @@ async function loadVehicles() {
   cars.forEach((g, i) => {
     const node = g.scene.getObjectByName('veh_' + CARS[i]) || g.scene;
     polishCar(node);
-    if (CARS[i] === SCORPIO_S11) finishScorpioS11(node, vehiclePartName);
+    if (CARS[i] === SCORPIO_S11) finishScorpioS11(node);
     A.veh[CARS[i]] = prepVehicle(node, CAR_FIX[CARS[i]]);
-    if (CARS[i] === SCORPIO_S11) { scorpioS11Lamps(A.veh[CARS[i]]); A.veh[CARS[i]].paint = Z_BLACK; }   // traffic keeps it Z-black
+    if (CARS[i] === SCORPIO_S11) A.veh[SCORPIO_S11].paint = Z_BLACK;
   });
   // Traffic and parking request the original meshes as they approach the camera.
   const query = new URLSearchParams(location.search);
-  if (query.get('q') !== 'low') await loadHi(A.veh[query.get('car')] ? query.get('car') : 'ScorpioS11');
+  if (query.get('q') !== 'low') await loadHi(A.veh[query.get('car')] ? query.get('car') : SCORPIO_S11);
 }
 
 // ---------- people ----------
@@ -346,8 +364,11 @@ async function loadMotion() {
 
 async function loadPeople() {
   const [motion, list, tex] = await Promise.all([
-    loadMotion(),
-    Promise.all(AVATARS.map(name => loader.loadAsync(ROOT + `assets/models/crowd/${name}.glb`))),
+    loadMotion().catch(() => loadMotion()).catch(() => ({})),
+    Promise.all(AVATARS.map(name => {
+      const url=ROOT+`assets/models/crowd/${name}.glb`;
+      return loader.loadAsync(url).catch(() => loader.loadAsync(url));
+    })),
     loadImpostor('people'),
   ]);
   A.people = list.map(({scene: root}, i) => {
@@ -359,7 +380,7 @@ async function loadPeople() {
       if (mesh.material.alphaTest > 0) mesh.material.alphaToCoverage = true;
       mesh.material.envMapIntensity = .7;
     });
-    return { name, root, ...motion[name] };
+    return { name, root, ...(motion[name]?.clips?.idle && motion[name]?.clips?.walk ? motion[name] : fallbackMotion(root)) };
   });
   A.peopleAtlas = { tex, n: A.people.length, rows: 9, walkFrames: 8 };
 }
@@ -383,8 +404,8 @@ function loadTextures(anisotropy) {
   A.tex.sand = pbrSet('coast_sand_01', anisotropy);
   A.tex.grass = pbrSet('grass_ground', anisotropy);
   A.tex.wall = pbrSet('concrete_wall_001', anisotropy);
-  A.tex.roadside = {};
-  return Promise.all(['roadTexture', 'asphaltTexture', 'groundTexture', 'grassTexture', 'stoneTexture', 'waterNormal', 'map', 'emissive'].map(async name => {
+  A.tex.roadside = { waterNormal: waterNormal() };
+  return Promise.all(['roadTexture', 'asphaltTexture', 'groundTexture', 'grassTexture', 'stoneTexture', 'map', 'emissive'].map(async name => {
     const texture = await tl.loadAsync(ROOT + 'assets/tex/roadside/' + name + '.png');
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
     texture.anisotropy = Math.min(8, anisotropy);
@@ -431,7 +452,7 @@ async function loadTrees() {
 function bakePose(tpl, clip, t) {
   const root = SkeletonUtils.clone(tpl.root), mx = new THREE.AnimationMixer(root);
   const driving = clip === 'drive';
-  mx.clipAction(tpl.clips[driving ? 'sitC' : clip]).play(); mx.setTime(t); root.updateMatrixWorld(true);
+  mx.clipAction(tpl.clips[driving ? 'sitC' : clip] || tpl.clips.sitC || tpl.clips.idle).play(); mx.setTime(t); root.updateMatrixWorld(true);
   const out = [], v = new THREE.Vector3(), hips = new THREE.Vector3();
   const bones = getBones(root);
   bones.Hips?.getWorldPosition(hips);
@@ -508,12 +529,14 @@ export function occupants(variant, type, dims, seed, player = false) {
     }
     return seats.map((s) => fitSeat(s, cabin));
   }
-  const cabin = variant === 'Thar' ? THAR_CABIN : variant === 'Roxx' ? ROXX_CABIN : {
+  const classic = variant === SCORPIO_S11;
+  const cabin = classic ? SCORPIO_S11_CABIN : variant === 'Thar' ? THAR_CABIN : variant === 'Roxx' ? ROXX_CABIN : {
     front: -l * 0.045, rear: -l * 0.25, roof: h * 0.91, fore: l * 0.14,
     aft: -l * 0.34, side: w * 0.35, hip: h * 0.46,
   };
-  const seats = [seat(-w * 0.21, cabin.hip, cabin.front, driver, 0.92, true)];
-  if (seed % 5 < 3) seats.push(seat(w * 0.21, cabin.hip, cabin.front, seed % 2 ? 4 : 2, 0.91));
+  const seatX = classic ? .40 : w * .21;
+  const seats = [seat(-seatX, cabin.hip, cabin.front, driver, 0.92, true)];
+  if (seed % 5 < 3) seats.push(seat(seatX, cabin.hip, cabin.front, seed % 2 ? 4 : 2, 0.91));
   if (seed % 5 === 1 || seed % 5 === 2) {
     seats.push(seat(w * 0.19, cabin.hip - 0.03, cabin.rear, 7, 0.75));
     if (seed % 5 === 2) seats.push(seat(-w * 0.19, cabin.hip - 0.03, cabin.rear, 7, 0.68));

@@ -1,6 +1,7 @@
 // Ground from the OSM landcover raster (city, Ganga water, sand bars, parks, maidans, fields),
 // the river surface, and ghats (steps down to the water at the real ghat locations).
 import * as THREE from 'three';
+import { riverSurface } from '../river.js';
 import { GROUND, WATER_Y } from './data.js';
 import { Tiles } from './batch.js';
 
@@ -40,8 +41,8 @@ export class Terrain {
     if (tx + tz <= 1) return a + (b - a) * tx + (c - a) * tz;
     return d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
   }
-  // 1 km tiles of the height grid (only tiles within `keep(x, z)`)
-  meshes(material, TILE = 1000, keep = () => true) {
+  // 1 km tiles of the height grid (only tiles within `keep(x, z)`; cells where `skip(i, j)` are drawn elsewhere)
+  meshes(material, TILE = 1000, keep = () => true, skip = null) {
     const out = [], per = TILE / this.G;
     for (let ti = 0; ti * per < this.nx - 1; ti++) for (let tj = 0; tj * per < this.nz - 1; tj++) {
       const i0 = ti * per, j0 = tj * per, i1 = Math.min(this.nx - 1, i0 + per), j1 = Math.min(this.nz - 1, j0 + per);
@@ -57,10 +58,12 @@ export class Terrain {
       }
       const idx = [];
       for (let a = 0; a + 1 < W; a++) for (let b = 0; b + 1 < D; b++) {
+        if (skip && skip(i0 + a, j0 + b)) continue;   // [real-river] river region: src/realmap/riverside.js
         const p = a * D + b, q = (a + 1) * D + b, r = a * D + b + 1, s = (a + 1) * D + b + 1;
         // up-facing in (x north, z east): (q - p) x (r - p) = (+x) x (+z) = -y, so use p, r, q
         idx.push(p, r, q, s, q, r);
       }
+      if (!idx.length) continue;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
@@ -86,51 +89,14 @@ export function landTexture(land) {
 }
 
 // Ganga surface: same silt-flow look as the compressed world, as one large subdivided plane.
-export function buildWater(land, waterNormal) {
+export function buildWater(land, waterNormal, sky) {
   const ex = land.x1 - land.x0, ez = land.z1 - land.z0;
-  const g = new THREE.PlaneGeometry(ez, ex, 64, 40); g.rotateX(-Math.PI / 2);
-  // PlaneGeometry after rotateX: its x -> world x? rotateX keeps x; plane's y -> -z. Map plane x to world z.
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) { const px = p.getX(i), pz = p.getZ(i); p.setXYZ(i, -pz + land.x0 + ex / 2, WATER_Y, px + land.z0 + ez / 2); }
-  g.computeVertexNormals();
-  // the swap above mirrors the plane: make sure it faces up
-  if (g.attributes.normal.getY(0) < 0) { const ix = g.index.array; for (let i = 0; i < ix.length; i += 3) { const t = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = t; } g.computeVertexNormals(); }
-  const flow = { value: 0 }, sun = { value: new THREE.Vector3(0, 1, 0) }, daylight = { value: 1 }, sunset = { value: 0 };
-  const wm = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.37, metalness: 0.08, envMapIntensity: 0.36 });
-  wm.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, { riverNormals: { value: waterNormal }, flow, daylight, sunset, riverSun: sun });
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRiver;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRiver = (modelMatrix * vec4(position, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRiver; uniform sampler2D riverNormals; uniform float flow, daylight, sunset; uniform vec3 riverSun;')
-      .replace('#include <map_fragment>', `#include <map_fragment>
-        vec2 uv = vRiver.xz;
-        vec2 warp = vec2(sin(uv.y*.021+uv.x*.039), sin(uv.x*.012-uv.y*.021)) * .15;
-        vec3 broad = texture2D(riverNormals, vec2(uv.x * .025, uv.y * .014 - flow * .013) + warp).rgb;
-        vec3 fine = texture2D(riverNormals, vec2(uv.y * .036 + flow * .019, uv.x * .059 - flow * .009) - warp.yx).rgb;
-        vec3 distanceWave = texture2D(riverNormals, uv * .00185).rgb;
-        float footprint = max(length(dFdx(uv)), length(dFdy(uv)));
-        vec2 ripples = (broad.xy - .5) * .24 / (1.0 + .035 * footprint) + (fine.yx - .5) * .30 / (1.0 + .16 * footprint);
-        vec3 viewRay = normalize(cameraPosition - vRiver);
-        float grazing = pow(1.0 - max(0.0, viewRay.y), 3.2);
-        float current = (distanceWave.x - .5) * .021 + (broad.z - 1.0) * .057;
-        vec3 sediment = vec3(.128, .105, .073) + current;
-        vec3 reflectedSky = mix(vec3(.20, .265, .30), vec3(.27, .278, .31), sunset);
-        float facing = max(0.0, dot(normalize(vec2(-viewRay.x, -viewRay.z) + vec2(.0001)), normalize(riverSun.xz)));
-        reflectedSky += sunset * vec3(.22, .093, .032) * pow(facing, 7.0);
-        diffuseColor.rgb = mix(vec3(.011, .019, .027), mix(sediment, reflectedSky, grazing), daylight);`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        normal = normalize((viewMatrix * vec4(normalize(vec3(ripples.x, 1.0, ripples.y)), 0.0)).xyz);`)
-      .replace('#include <opaque_fragment>', `
-        float glitter = pow(max(0.0, dot(reflect(-riverSun, normalize(vec3(ripples.x, 1.0, ripples.y))), viewRay)), 122.0);
-        outgoingLight += vec3(.95, .51, .24) * glitter * daylight * sunset * .14;
-        #include <opaque_fragment>`);
-  };
-  wm.customProgramCacheKey = () => 'ganga-real-silt';
-  const mesh = new THREE.Mesh(g, wm);
-  mesh.matrixAutoUpdate = false;
-  return { mesh, flow, sun, daylight, sunset };
+  const geometry = new THREE.PlaneGeometry(ex,ez).rotateX(-Math.PI/2)
+    .translate((land.x0+land.x1)*.5,WATER_Y,(land.z0+land.z1)*.5);
+  const { material, flow } = riverSurface(waterNormal,sky,0);
+  const mesh = new THREE.Mesh(geometry,material);
+  mesh.name = 'Ganga river';
+  return { mesh, flow };
 }
 
 // A ghat: stone steps from the bank down into the water at the real location, with a small shrine,

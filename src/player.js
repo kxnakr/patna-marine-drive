@@ -5,6 +5,7 @@ import { A, lampGlowMat, vehiclePartName } from './assets.js';
 import { Avatar, advanceGait, bakePose } from './people.js';
 import { contactMaterial, vehicleCaster } from './vehicle-shadows.js';
 import { beamTexture, tharPlate } from './tex.js';
+import { SCORPIO_S11 } from './scorpio-s11.js';
 
 let beamMap, plateMesh;
 // The modelled steering wheel (int_wheel_* meshes) goes under a pivot on its column axis so it can turn.
@@ -25,6 +26,7 @@ function steeringPivot(src) {
   if (axis.z < 0) axis.negate();   // point toward the driver's face direction (+z is forward)
   const pivot = new THREE.Group();
   pivot.position.copy(c);
+  pivot.userData.rimRadius = pts.reduce((radius, p) => Math.max(radius, c.distanceTo(p)), 0);
   pivot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
   pivot.updateMatrixWorld(true);
   const toPivot = pivot.matrixWorld.clone().invert();
@@ -40,13 +42,20 @@ function steeringPivot(src) {
 // cut out of the body so it can swing open on a hinge at its front edge. The source models have their
 // doors merged into the shell, so the shell is clipped exactly along the door's outline planes: clean,
 // straight shut lines instead of ragged triangles.
-function splitDriverDoor(src, wheels, dims) {
-  const fw = wheels.find((w) => w.front && w.pivot.position.x < 0);
+function splitDoor(src, wheels, dims, side, owned, lining) {
+  const fw = wheels.find((w) => w.front && w.pivot.position.x * side > 0);
   if (!fw) return null;
-  src.updateMatrixWorld(true);
-  const meshes = []; src.traverse((o) => { if (o.isMesh && !o.isSkinnedMesh && o.geometry.attributes.position) meshes.push(o); });
+  src.updateWorldMatrix(true, true);
+  const toModel = src.matrixWorld.clone().invert();
+  const meshes = [];
+  src.traverse(o => {
+    if (!o.isMesh || o.isSkinnedMesh || !o.geometry.attributes.position || o.name.startsWith('door_')) return;
+    if (/^int_(?!door|cabin)/.test(o.name) || /int_carpet|int_fabric$|int_screen|^chassis$/.test(o.material.name)) return;
+    meshes.push(o);
+  });
+  const matrices = new Map(meshes.map(o => [o, o.matrixWorld.clone().premultiply(toModel)]));
   const shell = new THREE.Box3();
-  for (const o of meshes) if (!/^int/.test(o.name)) { o.geometry.computeBoundingBox(); shell.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld)); }
+  for (const o of meshes) if (!/^int/.test(o.name)) { o.geometry.computeBoundingBox(); shell.union(o.geometry.boundingBox.clone().applyMatrix4(matrices.get(o))); }
   const r = fw.r, zf = fw.pivot.position.z - r * 1.1, len = THREE.MathUtils.clamp(dims.L * 0.25, 0.95, 1.3), zb = zf - len;
   const y0 = r * 0.98, v = new THREE.Vector3();
   // the door skin: the body's side at door height between the wheel arches (flares, steps and
@@ -56,35 +65,39 @@ function splitDriverDoor(src, wheels, dims) {
     if (/^int/.test(o.name)) continue;
     const pos = o.geometry.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
-      if (v.y > y0 + 0.15 && v.y < y0 + 0.55 && v.z < zf - 0.2 && v.z > zb + 0.2 && v.x < xs) xs = v.x;
+      v.fromBufferAttribute(pos, i).applyMatrix4(matrices.get(o));
+      if (v.y > y0 + 0.15 && v.y < y0 + 0.55 && v.z < zf - 0.2 && v.z > zb + 0.2) xs = Math.min(xs, -side * v.x);
     }
   }
-  if (!isFinite(xs) || xs > shell.min.x + 0.35) xs = shell.min.x;
-  const xi = xs + 0.3;
+  const exterior = side < 0 ? shell.min.x : -shell.max.x;
+  if (!isFinite(xs) || xs > exterior + 0.35) xs = exterior;
+  const xi = -side * (xs + 0.3);
   // the door's top is the window frame on the side of the body, not the roof rails
   let y1 = -Infinity;
   for (const o of meshes) {
     if (/^int/.test(o.name)) continue;
     const pos = o.geometry.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
-      if (v.x < xs + 0.14 && v.z < zf - 0.15 && v.z > zb + 0.15 && v.y > y1) y1 = v.y;
+      v.fromBufferAttribute(pos, i).applyMatrix4(matrices.get(o));
+      if (-side * v.x < xs + 0.14 && v.z < zf - 0.15 && v.z > zb + 0.15 && v.y > y1) y1 = v.y;
     }
   }
   if (!isFinite(y1)) return null;
   y1 -= 0.015;
   // inside: x < xi, zb < z < zf, y0 < y < y1   (each plane as [axis, value, keep-if-less])
-  const planes = [[0, xi, true], [2, zf, true], [2, zb, false], [1, y0, false], [1, y1, true]];
-  const hinge = new THREE.Vector3(xs + 0.04, 0, zf);
+  const planes = [[0, xi, side < 0], [2, zf, true], [2, zb, false], [1, y0, false], [1, y1, true]];
+  const hinge = new THREE.Vector3(-side * (xs + 0.04), 0, zf);
   const door = new THREE.Group(); door.position.copy(hinge);
+  door.name = side < 0 ? 'Driver door' : 'Front passenger door';
+  door.userData = { side, position: 0, velocity: 0, target: 0, length: len,
+    handle: new THREE.Vector3(side * .07, Math.min(y1 - .17, dims.H * .63), -len * .79) };
   let moved = 0;
   for (const o of meshes) {
     const g0 = o.geometry, pos = g0.attributes.position, idx = g0.index;
     const names = Object.keys(g0.attributes).filter((k) => !g0.attributes[k].isInterleavedBufferAttribute);
     if (names.length !== Object.keys(g0.attributes).length) continue;
     const sizes = names.map((k) => g0.attributes[k].itemSize);
-    const world = o.matrixWorld, n = idx ? idx.count : pos.count, vi = (i) => (idx ? idx.getX(i) : i);
+    const world = matrices.get(o), n = idx ? idx.count : pos.count, vi = (i) => (idx ? idx.getX(i) : i);
     const keep = [], bodyExtra = [], doorTris = [];
     const P = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     // a polygon vertex: world position + every attribute's values
@@ -104,9 +117,10 @@ function splitDriverDoor(src, wheels, dims) {
       const ids = [vi(i), vi(i + 1), vi(i + 2)];
       for (let k = 0; k < 3; k++) P[k].fromBufferAttribute(pos, ids[k]).applyMatrix4(world);
       // quick rejects: wholly outside the door box stays in the body untouched
-      const mnx = Math.min(P[0].x, P[1].x, P[2].x), mnz = Math.min(P[0].z, P[1].z, P[2].z), mxz = Math.max(P[0].z, P[1].z, P[2].z);
+      const outer = Math.min(-side * (P[0].x - xi), -side * (P[1].x - xi), -side * (P[2].x - xi));
+      const mnz = Math.min(P[0].z, P[1].z, P[2].z), mxz = Math.max(P[0].z, P[1].z, P[2].z);
       const mny = Math.min(P[0].y, P[1].y, P[2].y), mxy = Math.max(P[0].y, P[1].y, P[2].y);
-      if (mnx >= xi || mnz >= zf || mxz <= zb || mxy <= y0 || mny >= y1) { keep.push(...ids); continue; }
+      if (outer >= 0 || mnz >= zf || mxz <= zb || mxy <= y0 || mny >= y1) { keep.push(...ids); continue; }
       let poly = ids.map((k, j) => vert(k, P[j]));
       for (const pl of planes) {
         const [inn, out] = clip(poly, pl);
@@ -130,9 +144,12 @@ function splitDriverDoor(src, wheels, dims) {
     });
     const all = keep.slice(); for (let e = 0; e < extra.length; e++) all.push(base + e);
     gb.setIndex(all); gb.groups = []; o.geometry = gb;
+    if (owned.delete(g0)) g0.dispose();
+    owned.add(gb);
     // door: hinge-relative positions
     const dv = []; fan(doorTris, (q) => dv.push(q));
     const gd = new THREE.BufferGeometry();
+    owned.add(gd);
     names.forEach((nm, j) => {
       const arr = new Float32Array(dv.length * sizes[j]);
       dv.forEach((q, e) => { const vals = nm === 'position' ? [q.p.x - hinge.x, q.p.y - hinge.y, q.p.z - hinge.z] : q.a[j]; for (let c = 0; c < sizes[j]; c++) arr[e * sizes[j] + c] = vals[c]; });
@@ -143,9 +160,18 @@ function splitDriverDoor(src, wheels, dims) {
     if (gd.attributes.normal) { const na = gd.attributes.normal; for (let e = 0; e < na.count; e++) { v.fromBufferAttribute(na, e).applyMatrix3(nm3).normalize(); na.setXYZ(e, v.x, v.y, v.z); } }
     if (gd.attributes.tangent) gd.deleteAttribute('tangent');
     // the door's inside face shows when it is open
-    const mats = Array.isArray(o.material) ? o.material : [o.material];
-    const mat = mats[0].side === THREE.DoubleSide || mats[0].transparent ? mats[0] : (mats[0].userData.doorTwin ||= Object.assign(mats[0].clone(), { side: THREE.DoubleSide }));
-    if (mat !== mats[0]) { mat.userData = { ...mats[0].userData, doorTwin: null }; mat.onBeforeCompile = mats[0].onBeforeCompile; mat.customProgramCacheKey = mats[0].customProgramCacheKey; }
+    const source = Array.isArray(o.material) ? o.material[0] : o.material;
+    let mat = source;
+    if (source.side !== THREE.DoubleSide && !source.transparent) {
+      if (!lining.has(source)) {
+        const back = source.clone();
+        back.side = THREE.DoubleSide;
+        back.onBeforeCompile = source.onBeforeCompile;
+        back.customProgramCacheKey = source.customProgramCacheKey;
+        lining.set(source, back);
+      }
+      mat = lining.get(source);
+    }
     const dm = new THREE.Mesh(gd, mat); dm.castShadow = o.castShadow; dm.receiveShadow = o.receiveShadow; dm.name = 'door_' + o.name;
     door.add(dm); moved += doorTris.length;
   }
@@ -227,6 +253,24 @@ const SUSPENSION = {
   bus: { w: 6, z: .5, p: .003, r: .0058 }, truck: { w: 6, z: .5, p: .003, r: .0058 }, bike: { w: 12, z: .6, p: .0028, r: 0 },
 };
 
+function tyreContact(source, contactY) {
+  const material=source.clone();
+  const previous=source.onBeforeCompile, previousKey=source.customProgramCacheKey();
+  material.onBeforeCompile = function(shader, renderer) {
+    previous.call(this,shader,renderer);
+    shader.uniforms.tyreContactY=contactY;
+    shader.vertexShader=shader.vertexShader
+      .replace('#include <common>','#include <common>\nuniform float tyreContactY;')
+      .replace('#include <begin_vertex>',`#include <begin_vertex>
+        float h=(modelMatrix*vec4(transformed,1.)).y;
+        float lift=max(0.,tyreContactY-h);
+        transformed+=inverse(mat3(modelMatrix))*vec3(0.,min(.045,lift),0.);
+      `);
+  };
+  material.customProgramCacheKey=()=>previousKey+'|loaded-tyre-contact';
+  return material;
+}
+
 // ---------- the drivable vehicle ----------
 export class PlayerVehicle {
   constructor(scene, type, variant, options = {}) {
@@ -237,6 +281,7 @@ export class PlayerVehicle {
     this.body = new THREE.Group();
     this.chassis.add(this.body);
     this.group.add(this.chassis);
+    const classic = variant === SCORPIO_S11;
     const detailed = options.detailed !== false && vd.hi;
     this.detailed = Boolean(detailed);
     this.trafficOnly = !!options.traffic;
@@ -245,7 +290,9 @@ export class PlayerVehicle {
     const src = (detailed || vd.node).clone(true);
     src.position.set(0, 0, 0); src.rotation.set(0, 0, 0); src.scale.set(1, 1, 1); src.updateMatrixWorld(true);
     // lamp unit by day: clear lens over a chrome reflector, not a flat cream disc
-    this.headMat = new THREE.MeshStandardMaterial({ color: 0x9ea5a8, roughness: .1, metalness: .72, emissive: 0xffe7c8 });
+    this.headMat = new THREE.MeshStandardMaterial(classic
+      ? { color: 0xc8cdd3, roughness: .17, metalness: .12, emissive: 0xf2f6ff }
+      : { color: 0x9ea5a8, roughness: .1, metalness: .72, emissive: 0xffe7c8 });
     this.tailMat = new THREE.MeshStandardMaterial({ color: 0x801014, roughness: .21, metalness: .22, emissive: 0xff2a13 });
     const wheelObjs = [], silhouette = A.shadows.get(variant);
     src.traverse((o) => {
@@ -258,9 +305,16 @@ export class PlayerVehicle {
         o.material = this.paint.get(o.material);
         if (options.paint) o.material.color.copy(options.paint);
       }
+      if (classic && o.material.name === 'rear_center_stop_lens') {
+        this.centerStopMat ||= o.material.clone();
+        this.centerStopMat.emissive.set(0xff1610);
+        this.centerStopMat.emissiveIntensity = 0;
+        o.material = this.centerStopMat;
+      }
       const k = vehiclePartName(o, src);
       if (k === 'head' || k === 'tail') {
-        o.material = k === 'head' ? this.headMat : this.tailMat;
+        if (k === 'tail') o.material = this.tailMat;
+        else if (!classic || o.material.name === 'led_white') o.material = this.headMat;
         o.castShadow = false;
       }
       if (wheelSet.has(k)) wheelObjs.push(o);
@@ -277,32 +331,47 @@ export class PlayerVehicle {
     }
     const tireBase = Math.min(...[...wheelBounds.values()].map((b) => b.min.y));
     this.lift = wheelBounds.size ? 0.027 - tireBase : vd.lift;
+    this.tyreMaterials = [];
+    const loadTyres = this.detailed && !this.trafficOnly && (variant === 'Thar' || variant === 'Roxx');
     this.wheels = vd.wheels.filter((w) => wheelBounds.has(w.node)).map((w) => {
       const bb = wheelBounds.get(w.node);
       const pivot = new THREE.Group();
       bb.getCenter(pivot.position);
       const spin = new THREE.Group();
       pivot.add(spin); this.chassis.add(pivot);
+      const contactY = loadTyres ? { value: -10000 } : null;
+      const loadedMaterials = new Map();
       for (const o of wheelObjs) {
         if (vehiclePartName(o, src) !== w.node) continue;
         const m = o.matrixWorld.clone().premultiply(new THREE.Matrix4().makeTranslation(-pivot.position.x, -pivot.position.y, -pivot.position.z));
         o.removeFromParent();
         m.decompose(o.position, o.quaternion, o.scale);
         spin.add(o);
+        if (contactY) {
+          if (!loadedMaterials.has(o.material)) {
+            const loaded=tyreContact(o.material,contactY);
+            loadedMaterials.set(o.material,loaded);
+            this.tyreMaterials.push(loaded);
+          }
+          o.material=loadedMaterials.get(o.material);
+        }
       }
-      return { pivot, mesh: spin, front: w.front, r: (bb.max.y - bb.min.y) / 2, base: pivot.position.clone() };
+      return { pivot, mesh: spin, contactY, front: w.front, r: (bb.max.y - bb.min.y) / 2, base: pivot.position.clone() };
     });
     const front = this.wheels.filter((w) => w.front), back = this.wheels.filter((w) => !w.front);
     this.frontAxle = front.length ? front.reduce((n, w) => n + w.pivot.position.z, 0) / front.length : vd.L * 0.31;
     this.backAxle = back.length ? back.reduce((n, w) => n + w.pivot.position.z, 0) / back.length : -vd.L * 0.31;
     this.wheelbase = Math.max(1.1, this.frontAxle - this.backAxle);
+    this.ownedGeometry = new Set();
+    this.doorLining = new Map();
+    this.model = src;
     this.steerWheel = steeringPivot(src);
-    this.door = !this.trafficOnly && /^(hatch|sedan|suv|car)$/.test(type) ? splitDriverDoor(src, this.wheels, this.dims) : null;
-    this.doorOpen = 0; this.doorHold = 0; this.doorPulse = 0;
+    this.hasCabinDoors = !this.trafficOnly && /^(hatch|sedan|suv|car|bus|truck)$/.test(type);
+    this.doors = new Map();
     // the cabin cowl was modelled up to eye height and hid the road; keep it below the windscreen base
     src.traverse((o) => {
       if (!o.isMesh || o.name !== 'int_cowl') return;
-      const g = o.geometry.clone(); o.geometry = g; g.computeBoundingBox();
+      const g = o.geometry.clone(); this.ownedGeometry.add(g); o.geometry = g; g.computeBoundingBox();
       const { min, max } = g.boundingBox, top = min.y + (max.y - min.y) * 0.38, p = g.attributes.position;
       for (let i = 0; i < p.count; i++) p.setY(i, min.y + (p.getY(i) - min.y) * (top - min.y) / (max.y - min.y));
       p.needsUpdate = true; g.computeBoundingBox(); g.computeBoundingSphere();
@@ -340,6 +409,7 @@ export class PlayerVehicle {
         for (const { geo, mat } of parts) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; this.driver.add(m); }
       }
     }
+    if (type === 'bike' && !this.driver.children.length) this.driver.position.set(0, vd.H * .60, -.19);
     this.driver.visible = false;
     this.body.add(this.driver);
     let hasLamp = false; src.traverse((o) => { if (o.isMesh && vehiclePartName(o, src) === 'head') hasLamp = true; });
@@ -361,10 +431,21 @@ export class PlayerVehicle {
     this.steerAngle = 0; this.pedal = 0; this.reverseTime = 0; this.travel = 0; this.yawTravel = 0;
   }
   get r() { return this.dims.W / 2 + 0.3; }
+  getDoor(side) {
+    if (!this.hasCabinDoors) return null;
+    if (!this.doors.has(side)) {
+      const pivot = splitDoor(this.model, this.wheels, this.dims, side, this.ownedGeometry, this.doorLining);
+      this.doors.set(side, pivot);
+    }
+    return this.doors.get(side);
+  }
   setDriven(d) { this.driven = d; this.driver.visible = d; this.spot.visible = d; for (const m of this.riderMeshes || []) m.visible = d && !this.driver.children.length; }
   dispose() {
     this.group.removeFromParent();
-    this.headMat.dispose(); this.tailMat.dispose(); this.beamMat.dispose();
+    for (const geometry of this.ownedGeometry) geometry.dispose();
+    for (const material of this.doorLining.values()) material.dispose();
+    for (const material of this.tyreMaterials) material.dispose();
+    this.headMat.dispose(); this.tailMat.dispose(); this.centerStopMat?.dispose(); this.beamMat.dispose();
     this.contact?.geometry.dispose(); this.beam.geometry.dispose(); this.spot.dispose();
     for (const mat of this.paint.values()) mat.dispose();
   }
@@ -372,14 +453,15 @@ export class PlayerVehicle {
   update(dt, inp, world, traffic, others, night) {
     if (!(dt > 0)) { this.render(0,night); return; }
     const P = this.P, isBike = this.type === 'bike';
-    const throttle = this.driven ? inp.up : 0, brake = this.driven ? inp.down : 0, hand = this.driven && inp.hand;
-    const steer = this.driven ? inp.steer : 0;
+    const drive = this.driven && !this.interaction;
+    const throttle = drive ? inp.up : 0, brake = drive ? inp.down : 0, hand = Boolean(this.interaction || drive && inp.hand);
+    const steer = drive ? inp.steer : 0;
     const oldX = this.x, oldZ = this.z, oldYaw = this.yaw;
     const forward = this.vx * Math.sin(this.yaw) + this.vz * Math.cos(this.yaw);
     const lateral = this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw);
     const offRoad = world.offRoad ? world.offRoad(this.x, this.z) : Math.abs(this.x) > 12.8 && Math.abs(this.z) < C.ZEND - 30;
     const vmax = P.maxV * (offRoad ? 0.55 : 1);
-    const pedal = throttle && !brake ? 1 : 0;
+    const pedal = !brake ? throttle : 0;
     const mass = P.mass || 1;
     this.pedal = THREE.MathUtils.lerp(this.pedal, pedal, 1 - Math.exp(-dt * (pedal ? 5.4 / Math.sqrt(mass) : 9.0)));
     // steering weighs up with speed: quick to wind on when parking, calm and progressive on the highway;
@@ -390,7 +472,7 @@ export class PlayerVehicle {
     const reversing = brake && this.reverseTime > 0.23 && forward < 0.25;
     let accel = 0;
     if (hand || (brake && !reversing) || (throttle && forward < -0.18)) {
-      const strength = hand ? Math.min(P.brake, 7.5) : Math.min(P.brake, offRoad ? 5.6 : 9.6);
+      const strength = hand ? Math.min(P.brake, 7.5) : Math.min(P.brake, offRoad ? 5.6 : 9.6-(world.wetness ?? 0)*1.65);
       accel = -Math.sign(forward) * Math.min(Math.abs(forward) / dt, strength);
     } else if (reversing) accel = forward > -6.2 ? -P.accel * 0.32 : 0;
     else {
@@ -398,10 +480,11 @@ export class PlayerVehicle {
       const engine = P.accel * 0.69 * THREE.MathUtils.clamp(1 - Math.max(0, forward) / vmax, 0, 1.0);
       accel = this.pedal * engine - Math.sign(forward) * Math.min(Math.abs(forward) / dt, drag);
     }
-    const speed = forward + accel * dt;
+    const grade = drive && !hand && !brake ? Math.sin(this.slope || 0) * 9.81 : 0;
+    const speed = forward + (accel + grade) * dt;
     const maxTurn = P.steer / (1 + (Math.abs(speed) / 12) ** 1.55);
     this.steerAngle = this.steer * maxTurn;
-    const grip = offRoad ? 0.65 : 1;
+    const grip = offRoad ? .65 : 1-(world.wetness ?? 0)*.17;
     // tyre limit (lateral m/s²): past it the car runs wide (understeer) instead of turning harder
     const latLimit = 8.2 * grip * Math.min(1.05, P.grip / 11);
     const yawRate = THREE.MathUtils.clamp(speed * Math.tan(this.steerAngle) / this.wheelbase,
@@ -415,7 +498,7 @@ export class PlayerVehicle {
     this.vx = sin * speed + cos * slip; this.vz = cos * speed - sin * slip;
     if (Math.abs(this.vx) + Math.abs(this.vz) < 0.02) this.vx = this.vz = 0;
     this.braking = (brake && !reversing && forward > 0.15) || hand;
-    this.impact = 0;
+    this.impact = 0; this.impactVehicle = null;
     const steps = Math.max(1, Math.ceil(Math.hypot(this.vx, this.vz) * dt / 0.32));
     for (let i = 0; i < steps; i++) {
       this.x += this.vx * dt / steps; this.z += this.vz * dt / steps;
@@ -436,11 +519,19 @@ export class PlayerVehicle {
     const S = SUSPENSION[this.type] || SUSPENSION.sedan, h = Math.min(dt, 0.05);
     const aLong = THREE.MathUtils.clamp((this.vf - forward) / dt, -11, 8);
     const aLat = THREE.MathUtils.clamp(yawRate * this.vf, -10, 10);
+    this.accelLong=THREE.MathUtils.damp(this.accelLong||0,aLong,9,dt);
     const k = S.w * S.w, c = 2 * S.z * S.w;
     this.pitchV = (this.pitchV || 0) + ((-aLong * S.p - this.pitch) * k - (this.pitchV || 0) * c) * h;
     this.rollV = (this.rollV || 0) + ((-aLat * S.r - this.roll) * k - (this.rollV || 0) * c) * h;
     this.pitch += this.pitchV * h; this.roll += this.rollV * h;
-    if (isBike) this.lean = THREE.MathUtils.lerp(this.lean, -Math.atan(yawRate * Math.abs(speed) / 9.81), 1 - Math.exp(-dt * 7));
+    if (isBike) {
+      if (this.impact > 2.8 && !drive && !this.interaction) this.tipped = Math.sign(this.roll || this.lean || 1);
+      const support = this.interaction?.support ?? (drive ? 1 : 0);
+      const parkedLean = this.tipped ? this.tipped * 1.06 : .14;
+      const movingLean = -Math.atan(yawRate * Math.abs(speed) / 9.81);
+      this.lean = THREE.MathUtils.damp(this.lean, THREE.MathUtils.lerp(parkedLean, movingLean, support), support ? 7 : 3.6, dt);
+      if (this.tipped && support > .9 && Math.abs(this.lean) < .12) this.tipped = 0;
+    }
     this.render(dt, night);
   }
 
@@ -465,7 +556,7 @@ export class PlayerVehicle {
       const bounce = other ? 1.17 : 1.1;
       this.vx = (this.vx - nx * vn * bounce) * 0.96;
       this.vz = (this.vz - nz * vn * bounce) * 0.96;
-      this.impact = Math.max(this.impact, -vn);
+      if (-vn > this.impact) { this.impact = -vn; this.impactVehicle = other ?? null; }
       this.spin += off * (nx * fz - nz * fx) * -vn * 0.06;
       if (other) other.speed *= 0.6;
     };
@@ -491,12 +582,14 @@ export class PlayerVehicle {
   }
 
   render(dt, night) {
-    if (this.door) {
-      // held open by a carjack, or briefly when someone gets in or out
-      if (this.doorPulse > 0) this.doorPulse -= dt;
-      const want = this.doorHold || this.doorPulse > 0 ? 1 : 0;
-      this.doorOpen += THREE.MathUtils.clamp(want - this.doorOpen, -dt * 2.6, dt * 2.2);
-      const e = this.doorOpen; this.door.rotation.y = 1.08 * e * e * (3 - 2 * e);
+    for (const pivot of this.doors.values()) if (pivot) {
+      const door = pivot.userData;
+      const h = Math.min(dt, 1 / 90), steps = dt > 0 ? Math.ceil(dt / h) : 0;
+      for (let i = 0; i < steps; i++) {
+        door.velocity += ((door.target - door.position) * 122 - door.velocity * 17) * dt / steps;
+        door.position = THREE.MathUtils.clamp(door.position + door.velocity * dt / steps, 0, 1.08);
+      }
+      pivot.rotation.y = -door.side * door.position;
     }
     const g = this.group;
     g.position.set(this.x, this.y, this.z); g.rotation.set(0, this.yaw, 0);
@@ -508,6 +601,12 @@ export class PlayerVehicle {
     // about 14:1 steering ratio; the pivot z axis points away from the driver, so a left turn is a negative (anticlockwise) angle
     if (this.steerWheel) this.steerWheel.rotation.z = THREE.MathUtils.clamp(-this.steerAngle * 14, -8.8, 8.8);
     for (const w of this.wheels) {
+      if (w.contactY) {
+        const load=.018+cl(w.base.z*this.pitch*.25 - w.base.x*this.roll*.26,.014);
+        w.pivot.position.y=w.base.y-load;
+        const slope=this.slope||0;
+        w.contactY.value=this.y+this.lift+w.base.y*Math.cos(slope)-w.base.z*Math.sin(slope)-w.r-.014;
+      }
       const tangent = Math.tan(this.steerAngle);
       w.pivot.rotation.y = w.front ? Math.atan2(tangent, 1 - w.pivot.position.x * tangent / this.wheelbase) : 0;
       if (dt > 0 && !this.trafficOnly) {
@@ -529,6 +628,7 @@ export class PlayerVehicle {
     const tl = this.synth ? night * 1.0 * on + (this.braking ? 1.2 : 0) : (0.16 + (0.18 + night * 0.8) * on) + (this.braking ? 1.6 : 0);
     if (this.synth) this.tailMat.color.setRGB(tl, tl * .08, tl * .04);
     else this.tailMat.emissiveIntensity = night * on * .55 + (this.braking ? 1.65 : .018);
+    if (this.centerStopMat) this.centerStopMat.emissiveIntensity = this.braking ? 2.1 : 0;
     this.spot.intensity = night * on * 70;
     this.beamMat.opacity = night * on * 0.22;
   }
@@ -542,33 +642,55 @@ export class Walker {
     this.group = this.av.root;
     scene.add(this.group);
     this.x = 0; this.z = 0; this.y = 0; this.vy = 0; this.yaw = 0; this.phase = 0; this.speed = 0; this.ground = true;
+    this.vx = 0; this.vz = 0; this.balance = { lean: 0, turn: 0 };
     this.group.visible = false;
   }
   get r() { return 0.46; }
   update(dt, inp, camYaw, world, traffic, vehicles, pedestrians = []) {
     let mx = inp.mx, mz = inp.mz;
     const len = Math.hypot(mx, mz);
-    const run = inp.guarding ? 1.05 : inp.run ? 4.5 : 1.62;
-    let target = 0;
-    if (len > 0.01) {
-      mx /= len; mz /= len;
+    const back = !inp.goal && mz < -.1 && Math.abs(mx) < .5;
+    const limit = inp.guarding ? 1.05 : inp.crouch ? .83 : back ? 1.04 : inp.run ? 4.5 : inp.jog ? 2.67 : 1.62;
+    let target = 0, dx = 0, dz = 0, facing = this.yaw;
+    if (inp.goal) {
+      dx = inp.goal.x - this.x; dz = inp.goal.z - this.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > .035) { dx /= distance; dz /= distance; target = Math.min(1.55, distance * 4); }
+      facing = distance > .18 ? Math.atan2(dx, dz) : inp.goal.yaw;
+    } else if (len > 0.01) {
+      mx /= Math.max(len, 1); mz /= Math.max(len, 1);
       // camera-relative: forward = camera look dir
       const fx = Math.sin(camYaw), fz = Math.cos(camYaw), rx = -Math.cos(camYaw), rz = Math.sin(camYaw);
-      const dx = fx * mz + rx * mx, dz = fz * mz + rz * mx;
-      const want = Math.atan2(dx, dz);
-      let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
-      this.yaw += d * Math.min(1, dt * 12);
-      target = run;
+      dx = fx * mz + rx * mx; dz = fz * mz + rz * mx;
+      facing = Math.atan2(back ? -dx : dx, back ? -dz : dz);
+      target = limit;
     }
+    const deltaYaw = Math.atan2(Math.sin(facing - this.yaw), Math.cos(facing - this.yaw));
+    const turn = THREE.MathUtils.clamp(deltaYaw, -dt * (this.speed > 2.6 ? 4.4 : 5.6), dt * (this.speed > 2.6 ? 4.4 : 5.6));
+    this.yaw += turn;
+    const priorSpeed = this.speed;
+    this.stumble = Math.max(0, (this.stumble || 0) - dt);
+    if (this.stumble) target *= .32;
     if (this.av.pt > 0) target = Math.min(target, 0.28);
-    this.speed += (target - this.speed) * (1 - Math.exp(-dt * (target > this.speed ? 7 : 12)));
-    if (this.speed < 0.039) this.speed = 0;
+    const traction = Math.max(.18, Math.cos(deltaYaw));
+    target *= traction;
+    this.vx = THREE.MathUtils.damp(this.vx, dx * target, target ? 8 : 11, dt);
+    this.vz = THREE.MathUtils.damp(this.vz, dz * target, target ? 8 : 11, dt);
+    this.speed = Math.hypot(this.vx, this.vz);
+    if (this.speed < .03 && !target) this.speed = this.vx = this.vz = 0;
     const beforeX = this.x, beforeZ = this.z;
-    this.x += Math.sin(this.yaw) * this.speed * dt; this.z += Math.cos(this.yaw) * this.speed * dt;
+    this.x += this.vx * dt; this.z += this.vz * dt;
     const tmp = {};
+    let propHeight = -Infinity;
     for (const o of world.near(this.z)) {
       const p = circleOBB(this.x, this.z, this.r, o, tmp, this.y);
-      if (p) { this.x += p.x; this.z += p.z; }
+      if (!p) continue;
+      const height = o.top - this.y;
+      if (this.ground && target > .3 && height > 0 && height < .22 && o.hw < .6 && o.hl < .6) {
+        propHeight = Math.max(propHeight,o.top);
+        continue;
+      }
+      this.x += p.x; this.z += p.z;
     }
     const b = bounds(this.x, this.z, this.r, world, true, this._px, this.y);
     if (b) { this.x += b.x; this.z += b.z; }
@@ -590,24 +712,35 @@ export class Walker {
     }
     this._px = this.x;
     // vertical
-    const h = world.heightAt(this.x, this.z, this.y);
-    if (inp.jump && this.ground) { this.vy = 4.6; this.ground = false; }
+    const h = Math.max(propHeight,world.heightAt(this.x, this.z, this.y));
+    if (inp.jump && this.ground && !inp.crouch) { this.vy = 4.6; this.ground = false; this.airTime = 0; }
+    if (this.y-h > .55) this.ground = false;
     this.vy -= 14 * dt; this.y += this.vy * dt;
     // on the ground: ease over steps instead of snapping (a step is ~0.34 m)
     if (this.ground && this.vy <= 0 && Math.abs(this.y - h) < 0.6) { this.y += (h - this.y) * Math.min(1, dt * 14); this.vy = 0; if (this.y < h - 0.12) this.y = h - 0.12; }
-    else if (this.y <= h) { this.y = h; this.vy = 0; this.ground = true; }
-    const distance = Math.min(this.speed * dt, Math.max(0,
-      Math.sin(this.yaw) * (this.x - beforeX) + Math.cos(this.yaw) * (this.z - beforeZ)));
+    else if (this.y <= h) { if (this.vy < -2.4) this.onStep?.(this.group.position, 0, 'land'); this.y = h; this.vy = 0; this.ground = true; }
+    const intended = Math.hypot(this.vx, this.vz) * dt;
+    const distance = Math.min(intended, Math.hypot(this.x - beforeX, this.z - beforeZ));
+    if (this.ground && priorSpeed > 2.4 && intended > .02 && distance < intended * .27 && !this.stumble) this.stumble = .46;
     const actualSpeed = distance / Math.max(dt, 0.001);
-    if (distance > 0) advanceGait(this, this.av.tpl, distance, actualSpeed, 'walk');
+    const turnStride = this.ground && actualSpeed < .45 ? Math.abs(turn) * .24 : 0;
+    const gait = inp.crouch ? 'walkF' : 'walk';
+    if (this.ground && (distance > .0001 || turnStride > .0001)) advanceGait(this, this.av.tpl, (distance + turnStride) * (back ? -1 : 1), actualSpeed, gait);
     this.group.position.set(this.x, this.y, this.z); this.group.rotation.y = this.yaw;
     // a blow snaps the guard up and keeps it there for a few seconds, like a real person would
     if ((this.flinch || 0) > (this._fl || 0) + 0.5) { this.alert = 3; this.heavyHit = Math.random() < 0.3; }
     this.alert = Math.max(0, (this.alert || 0) - dt);
     this.flinch = Math.max(0, (this.flinch || 0) - dt * 3.6); this._fl = this.flinch;
-    this.av.move(this.ground ? actualSpeed : Math.max(actualSpeed, this.speed * 0.57), dt, 'idle', 'walk', 0, {
+    this.balance.lean = THREE.MathUtils.damp(this.balance.lean, THREE.MathUtils.clamp((this.speed - priorSpeed) / dt * .020, -.13, .22) + (inp.crouch ? .22 : 0) + (this.stumble ? .16 : 0), 8, dt);
+    this.balance.turn = THREE.MathUtils.damp(this.balance.turn, turn / dt * .12, 7, dt);
+    this.crouchHeight = THREE.MathUtils.damp(this.crouchHeight || 0,inp.crouch ? Math.min(.23,.095+actualSpeed*.19) : 0,10,dt);
+    this.group.position.y -= this.crouchHeight;
+    this.airTime = this.ground ? 0 : (this.airTime || 0) + dt;
+    const leap = this.av.tpl.clips[this.vy > .25 ? 'hop' : 'land'];
+    this.av.move(this.ground ? Math.max(actualSpeed, turnStride / dt) : 0, dt, inp.crouch ? 'crouch' : 'idle', gait, -this.balance.turn * .35, {
       phase: this.phase, groundAt: this.ground ? world.heightAt : null, fighting: inp.guarding || this.alert > 0,
-      flinch: this.flinch, heavy: this.heavyHit,
+      flinch: Math.max(this.flinch, this.stumble * .85), heavy: this.heavyHit, standing: !inp.crouch, balance: this.balance,
+      onStep: this.onStep, alignFeet:true, down: !this.ground && leap ? [leap.name, Math.min(this.airTime, leap.duration * .95)] : null,
     });
   }
 }

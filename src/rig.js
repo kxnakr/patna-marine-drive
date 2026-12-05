@@ -19,22 +19,31 @@ export function aimJoint(joint, child, target) {
 const start = new THREE.Vector3(), mid = new THREE.Vector3(), end = new THREE.Vector3();
 const axis = new THREE.Vector3(), bend = new THREE.Vector3(), elbow = new THREE.Vector3(), tip = new THREE.Vector3();
 
-export function reach(joint, hinge, hand, target, pole) {
-  if (!joint || !hinge || !hand) return;
+const originalJoint = new THREE.Quaternion(), originalHinge = new THREE.Quaternion();
+export function reach(joint, hinge, hand, target, pole, influence = 1) {
+  if (!joint || !hinge || !hand || influence <= 0) return;
   joint.getWorldPosition(start);
   hinge.getWorldPosition(mid);
   hand.getWorldPosition(end);
   const a = start.distanceTo(mid), b = mid.distanceTo(end);
   axis.subVectors(target, start);
-  const d = Math.min(a + b - 0.002, Math.max(Math.abs(a - b) + 0.002, axis.length()));
+  const d = Math.min(a + b - 0.006, Math.max(Math.hypot(a - b, Math.min(a, b) * .28), axis.length()));
   if (axis.lengthSq() < 1e-8 || d <= 0) return;
   axis.normalize();
-  bend.copy(pole).addScaledVector(axis, -pole.dot(axis)).normalize();
+  bend.copy(pole).addScaledVector(axis, -pole.dot(axis));
+  if (bend.lengthSq() < 1e-5) bend.subVectors(mid, start).addScaledVector(axis, -axis.dot(bend));
+  bend.normalize();
   const along = (a * a - b * b + d * d) / (2 * d);
   elbow.copy(start).addScaledVector(axis, along).addScaledVector(bend, Math.sqrt(Math.max(0, a * a - along * along)));
   tip.copy(start).addScaledVector(axis, d);
+  if (influence < 1) { originalJoint.copy(joint.quaternion); originalHinge.copy(hinge.quaternion); }
   aimJoint(joint, hinge, elbow);
   aimJoint(hinge, hand, tip);
+  if (influence < 1) {
+    joint.quaternion.slerp(originalJoint, 1 - influence);
+    hinge.quaternion.slerp(originalHinge, 1 - influence);
+    joint.updateMatrixWorld(true);
+  }
 }
 
 const boneName = (name) => name.replace(/^mixamorig\d*:?/, '').replace(/_\d+$/, '');
@@ -117,4 +126,50 @@ export function prepareCombat(template) {
   }
   mixer.uncacheRoot(template.root);
   return moves;
+}
+
+// Keep locomotion usable when the optional motion pack fails to load. These small clips
+// are generated in each avatar's rest orientations and share the normal gait/IK path.
+export function fallbackMotion(root) {
+  const bones = getBones(root);
+  root.updateMatrixWorld(true);
+  const axes = {x:new THREE.Vector3(1,0,0),y:new THREE.Vector3(0,1,0),z:new THREE.Vector3(0,0,1)};
+  const rest = new THREE.Quaternion(), rot = new THREE.Quaternion();
+  function clip(name,duration,evaluate) {
+    const keys = new Float32Array(17), tracks = [];
+    for (let i=0;i<keys.length;i++) keys[i]=i*duration/(keys.length-1);
+    for (const [key,bone] of Object.entries(bones)) {
+      const motion = evaluate(key,0);
+      if (!motion) continue;
+      bone.parent.getWorldQuaternion(rest).invert();
+      const axis = axes[motion[0]].clone().applyQuaternion(rest);
+      const values = new Float32Array(keys.length*4);
+      keys.forEach((time,i)=>{
+        rot.setFromAxisAngle(axis,evaluate(key,time/duration)[1]).multiply(bone.quaternion);
+        rot.toArray(values,i*4);
+      });
+      tracks.push(new THREE.QuaternionKeyframeTrack(bone.name+'.quaternion',keys,values));
+    }
+    return new THREE.AnimationClip(name,duration,tracks);
+  }
+  const locomotion = (name,duration,strength) => clip(name,duration,(bone,progress)=>{
+    const side=bone.startsWith('Left')?1:-1;
+    const cycle=Math.sin(progress*Math.PI*2)*side, phase=Math.sin(progress*Math.PI*2+Math.PI*.35)*side;
+    if (/^(Left|Right)Arm$/.test(bone)) return ['z',-side*(1.28+cycle*strength*.16)];
+    if (/^(Left|Right)ForeArm$/.test(bone)) return ['x',-strength*.28];
+    if (/UpLeg$/.test(bone)) return ['x',cycle*strength*.67];
+    if (/^(Left|Right)Leg$/.test(bone)) return ['x',Math.max(0,phase)*strength*.88];
+    if (bone==='Spine') return ['y',Math.sin(progress*Math.PI*2)*strength*.11];
+    return null;
+  });
+  const idle=locomotion('idle',3.5,.035);
+  const clips={idle,walk:locomotion('walk',1.04,.61),run:locomotion('run',.76,1.10)};
+  clips.sitC=clip('sitC',1.7,(bone,progress)=>{
+    if (/UpLeg$/.test(bone)) return ['x',-1.43];
+    if (/^(Left|Right)Leg$/.test(bone)) return ['x',1.37];
+    if (/^(Left|Right)Arm$/.test(bone)) return ['z',(bone.startsWith('Left')?-1:1)*1.25];
+    if (bone==='Spine') return ['x',Math.sin(progress*Math.PI*2)*.026];
+    return null;
+  });
+  return {clips,gaits:measureGaits({root,clips}),combat:{}};
 }

@@ -310,3 +310,30 @@ function addSleepingDogs(scene, spots) {
   }
   dogs.receiveShadow=true; scene.add(dogs);
 }
+
+// Bihar Tourism's 29-metre granary, west of Gandhi Maidan on the compressed route.
+export const GOLGHAR={x:-105,z:-372};
+export function addGolghar(scene,world,at=GOLGHAR,y=-C.EMB+.045) {
+  const {x,z}=at;
+  const profile=[[0,0],[17.65,0],[17.3,.63],[17.15,2.5],[16.87,6],[16.13,10.3],
+    [14.98,14.7],[13.05,19],[10.64,22.8],[7.38,25.6],[3.85,27.5],[1.31,28.6],[0,28.88]];
+  const shell=new THREE.LatheGeometry(profile.map(p=>new THREE.Vector2(...p)),72).translate(x,y,z);
+  const masonry=pbrTop(new THREE.MeshStandardMaterial({color:0xb1a18f,roughness:.93}),A.tex.concrete,3.8,{wall:true,k:.64});
+  const dome=addMesh(scene,shell,masonry,true); dome.name='Golghar, Patna';
+  const plinth=[], stairs=[];
+  plinth.push(paint(cyl(18,18.45,.65,48,x,y+.32,z),0xb38b70));
+  plinth.push(paint(box(.14,3.8,2.3,x+17.17,y+1.9,z),0x594435));
+  const steps=114;
+  for (const dir of [-1,1]) for (let i=0;i<steps;i++) {
+    const t=(i+.5)/steps,h=t*27.74, angle=-.35+dir*t*3.9;
+    let j=1;
+    while(j+1<profile.length && profile[j+1][1]<h) j++;
+    const [ra,ya]=profile[j], [rb,yb]=profile[j+1];
+    const r=THREE.MathUtils.lerp(ra,rb,(h-ya)/(yb-ya))+.63;
+    const cx=x+Math.cos(angle)*r, cz=z+Math.sin(angle)*r;
+    stairs.push(paint(box(1.72,.27,.78,cx,y+h,cz,-angle),i%4===0?0x826951:0x95816a));
+    if(i%4===0) stairs.push(paint(box(.12,.86,.13,cx+Math.cos(angle)*.78,y+h+.42,cz+Math.sin(angle)*.78),0x5c5348));
+  }
+  addMesh(scene,merge([...plinth,...stairs]),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9}),true);
+  world.addOBB(x,z,16,16);
+}

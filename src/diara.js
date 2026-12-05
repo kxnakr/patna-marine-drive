@@ -12,10 +12,9 @@ export function buildDiara(scene, W) {
   const gy = (x, z) => W.groundAt(x, z);
   const X0 = C.SLOPE_R + 46, X1 = C.WATER_X - 14;
   const PLOTS = [[-470, -170], [640, 820], [980, 1240], [-1300, -1060]];
-  const PONDS = [[-950, 0.45], [-880, 0.7], [120, 0.5], [210, 0.62], [1320, 0.55]];
 
   // ---------- vegetable plots: furrowed strips (crop rows / soil), fenced, with a hut ----------
-  const soil = [], crops = [], fence = [], huts = [];
+  const soil = [], crops = [], fence = [], huts = [], earth = new THREE.Color(0x867355);
   for (const [za, zb] of PLOTS) {
     for (let z = za; z < zb;) {
       const w = rr(14, 30), xa = X0 + rr(-4, 8), xb = X1 - rr(0, 30);
@@ -25,9 +24,8 @@ export function buildDiara(scene, W) {
       const kind = R(), base = kind < 0.35 ? 0x3f6a2a : kind < 0.7 ? 0x5a7a30 : 0x6b8a3a;
       for (let i = 0; i < p.count; i++) {
         const x = p.getX(i) + (xa + xb) / 2, zz = p.getZ(i) + z + w / 2;
-        p.setXYZ(i, x, gy(x, zz) + 0.04, zz);
-        const row = Math.floor((zz - z) / 0.8) % 2;
-        c.set(row ? base : 0x6e5a40).multiplyScalar(0.85 + Math.sin(x * 0.07 + zz * 0.3) * 0.08);
+        p.setXYZ(i, x, gy(x, zz) + 0.14, zz);
+        c.set(base).lerp(earth,.47).multiplyScalar(.92+Math.sin(x*.076+zz*.26)*.045);
         col.set([c.r, c.g, c.b], i * 3);
       }
       g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.deleteAttribute('uv'); g.computeVertexNormals();
@@ -54,7 +52,22 @@ export function buildDiara(scene, W) {
     huts.push(paint(box(0.06, 0.06, 3.2, hx - 3.2, y + 2.2, hz), 0x7a6040));
   }
   const vc = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
-  if (soil.length) scene.add(Object.assign(new THREE.Mesh(merge(soil), vc), { receiveShadow: true }));
+  if (soil.length) {
+    const soilMat = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: .95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    });
+    soilMat.onBeforeCompile = shader => {
+      shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nvarying float cropZ;')
+        .replace('#include <begin_vertex>','#include <begin_vertex>\ncropZ = position.z;');
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>','#include <common>\nvarying float cropZ;')
+        .replace('#include <color_fragment>',`#include <color_fragment>
+          float furrow=.5+.5*sin(cropZ*7.854);
+          float coverage=1.-smoothstep(.10,.82,fwidth(cropZ));
+          diffuseColor.rgb=mix(diffuseColor.rgb,mix(diffuseColor.rgb*.81,diffuseColor.rgb*1.15,furrow),coverage);`);
+    };
+    soilMat.customProgramCacheKey = () => 'filtered-diara-furrows';
+    scene.add(Object.assign(new THREE.Mesh(merge(soil), soilMat), { receiveShadow: true, name: 'Diara alluvial fields' }));
+  }
   if (fence.length || huts.length) { const m = new THREE.Mesh(merge([...fence, ...huts]), vc); m.castShadow = m.receiveShadow = true; scene.add(m); }
   // crop clumps: crossed leaf cards (same leaf texture as the median shrubs), instanced
   {
@@ -65,39 +78,29 @@ export function buildDiara(scene, W) {
     const im = new THREE.InstancedMesh(g, m, crops.length), o = new THREE.Object3D(), c = new THREE.Color();
     crops.forEach(([x, y, z, s, base], i) => {
       o.position.set(x, y, z); o.rotation.set(0, R() * 6, 0); o.scale.set(s, s * rr(0.6, 1.0), s); o.updateMatrix(); im.setMatrixAt(i, o.matrix);
-      im.setColorAt(i, c.set(base).lerp(new THREE.Color(0xffffff), 0.45));
+      im.setColorAt(i, c.set(base).lerp(earth, 0.42).multiplyScalar(1.3));
     });
     im.castShadow = true; scene.add(im);
   }
 
   // ---------- wetland ponds: irregular shallow water with reeds ----------
   const ponds = [], reeds = [];
-  for (const [pz, fx] of PONDS) {
-    const px = X0 + (X1 - X0) * fx, rx = rr(14, 26), rz = rr(20, 42), seg = 40;
-    const shape = [];
-    for (let i = 0; i < seg; i++) { const a = i / seg * Math.PI * 2, k = 1 + Math.sin(a * 3 + pz) * 0.12 + Math.sin(a * 5 + px) * 0.07; shape.push([Math.cos(a) * rx * k, Math.sin(a) * rz * k]); }
-    let ymin = -1e9; for (const [dx, dz] of shape) for (const f of [0.3, 0.6, 1]) ymin = Math.max(ymin, gy(px + dx * f, pz + dz * f)); ymin = Math.max(ymin, gy(px, pz)) + 0.02;
-    const pos = [px, ymin + 0.02, pz];
-    for (const [dx, dz] of shape) pos.push(px + dx, ymin + 0.02, pz + dz);
-    const idx = []; for (let i = 0; i < seg; i++) idx.push(0, 1 + ((i + 1) % seg), 1 + i);
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    ponds.push(g.toNonIndexed());
-    // muddy rim, slightly darker sand, so the pond sits in the ground
-    const rim = []; for (let i = 0; i < seg; i++) { const [dx, dz] = shape[i]; rim.push(px + dx * 1.18, gy(px + dx * 1.18, pz + dz * 1.18) + 0.03, pz + dz * 1.18); }
-    const rp = [], ri = [];
-    for (let i = 0; i < seg; i++) { const [dx, dz] = shape[i]; rp.push(px + dx, ymin + 0.025, pz + dz, rim[i * 3], rim[i * 3 + 1], rim[i * 3 + 2]); }
-    for (let i = 0; i < seg; i++) { const a = i * 2, b = ((i + 1) % seg) * 2; ri.push(a, a + 1, b + 1, a, b + 1, b); }
-    const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.setIndex(ri); rg.computeVertexNormals();
-    scene.add(Object.assign(new THREE.Mesh(rg, new THREE.MeshStandardMaterial({ color: 0x5c5040, roughness: 1, side: THREE.DoubleSide })), { receiveShadow: true }));
-    for (let k = 0; k < 140; k++) {
-      const a = R() * Math.PI * 2, f = rr(0.85, 1.25), x = px + Math.cos(a) * rx * f, z = pz + Math.sin(a) * rz * f;
-      reeds.push([x, gy(x, z), z]);
+  for (const pool of C.DIARA_POOLS) {
+    const {x,z,rx,rz,y}=pool;
+    const plane=new THREE.PlaneGeometry(rx*2.8,rz*2.8).rotateX(-Math.PI/2).translate(x,y,z);
+    const position=plane.attributes.position, uv=plane.attributes.uv;
+    for (let i=0;i<uv.count;i++) uv.setXY(i,position.getX(i)*.048,position.getZ(i)*.048);
+    ponds.push(plane);
+    for (let k=0;k<135;k++) {
+      const a=R()*Math.PI*2, rim=1+.20*Math.sin(a*3+z*.031)+.095*Math.sin(a*5+x);
+      const f=rr(.76,1.08)*rim, px=x+Math.cos(a)*rx*f,pz=z+Math.sin(a)*rz*f;
+      reeds.push([px,gy(px,pz),pz]);
     }
   }
   if (ponds.length) {
     // floodplain ponds are silty and green-brown; a mirror finish turned them into white sky patches from above
-    const wm = new THREE.MeshStandardMaterial({ color: 0x1f2a22, roughness: 0.32, metalness: 0, envMapIntensity: 0.55 });
-    if (W.water) wm.normalMap = W.water.normalMap;
+    const wm = new THREE.MeshStandardMaterial({ color: 0x33362a, roughness: .51, metalness: 0, envMapIntensity: .32 });
+    wm.normalMap = A.tex.roadside.waterNormal; wm.normalScale.set(.068,.068);
     scene.add(new THREE.Mesh(merge(ponds), wm));
   }
   if (reeds.length) {

@@ -7,6 +7,7 @@ export class HUD {
     this.map = $('minimap'); this.mg = this.map.getContext('2d');
     this.zoneEl = $('zone'); this.zoneSub = $('zoneSub'); this.speedEl = $('spd'); this.unitEl = $('spdBar');
     this.clockEl = $('clock'); this.promptEl = $('prompt'); this.toastEl = $('toast'); this.modeEl = $('vehName');
+    this.wantedEl = $('wanted'); this.wantedState = $('wantedState'); this.wantedStars = [...$('wantedStars').children];
     this.lastZone = ''; this.zoneT = 0; this.toastT = 0;
   }
   zone(name, dt) {
@@ -29,7 +30,17 @@ export class HUD {
   }
   prompt(text) { this.promptEl.textContent = text || ''; this.promptEl.style.opacity = text ? 1 : 0; }
 
-  minimap(px, pz, heading, traffic, parked, walker) {
+  wanted(level, status) {
+    if (this.lastWanted===level && this.lastPoliceStatus===status) return;
+    this.lastWanted=level; this.lastPoliceStatus=status;
+    this.wantedEl.classList.toggle('hidden',!level && !status);
+    this.wantedEl.dataset.state = status;
+    this.wantedStars.forEach((star,i)=>star.classList.toggle('lit',i<level));
+    this.wantedState.textContent=status;
+    this.wantedEl.setAttribute('aria-label',level ? `${level} wanted ${level===1?'star':'stars'}. ${status}` : status);
+  }
+
+  minimap(px, pz, heading, traffic, parked, walker, police = []) {
     const g = this.mg, S = this.map.width, sc = 0.6; // px per metre
     g.save();
     g.clearRect(0, 0, S, S);
@@ -72,6 +83,10 @@ export class HUD {
     }
     g.fillStyle = '#58c4ff';
     for (const p of parked) g.fillRect(p.x - 1.2, p.z - 2.2, 2.4, 4.4);
+    for (const unit of police) {
+      g.fillStyle = '#2e8cff'; g.fillRect(unit.x-2,unit.z-2.75,2,5.5);
+      g.fillStyle = '#ef4f4d'; g.fillRect(unit.x,unit.z-2.75,2,5.5);
+    }
     g.restore();
     // player arrow (always up)
     g.save(); g.translate(S / 2, S / 2);

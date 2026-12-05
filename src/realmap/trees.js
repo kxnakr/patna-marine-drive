@@ -5,11 +5,13 @@ import { A } from '../assets.js';
 import { GROUND } from './data.js';
 import { STREET_W } from './city.js';
 
-export function buildTrees({ land, streets, index, R, quality }) {
+// extra: [x, z, scale, y?] spots from the city side (slope, slope-foot row, gaps between houses);
+// built(x, z): footprint occupancy so no tree grows out of a house
+export function buildTrees({ land, streets, index, R, quality, extra = [], built = null }) {
   const T = A.tree; if (!T?.imp) return null;
   const spots = [];
   const max = quality.low ? 9000 : 26000;
-  const ok = (x, z) => { const q = index.query(x, z, 26); return !q; };
+  const ok = (x, z) => { const q = index.query(x, z, 26); return !q && !(built && built(x, z)); };
   // land classes: parks and wild scrub get trees on a jittered grid; maidans (pitch) only round the edge
   const step = 22;
   for (let x = land.x0; x < land.x1; x += step) for (let z = land.z0; z < land.z1; z += step) {
@@ -31,10 +33,12 @@ export function buildTrees({ land, streets, index, R, quality }) {
       }
     }
   }
+  for (const e of extra) spots.push(e);
   // trim (keep the nearest-to-road first so the corridor is always dressed)
-  if (spots.length > max) {
-    for (const s of spots) { const q = index.query(s[0], s[1], 3000); s[3] = q ? q.d : 1e9; }
-    spots.sort((a, b) => a[3] - b[3]); spots.length = max;
+  const cap = max + extra.length * (quality.low ? 0.5 : 1);
+  if (spots.length > cap) {
+    for (const s of spots) { const q = index.query(s[0], s[1], 3000); s[4] = q ? q.d : 1e9; }
+    spots.sort((a, b) => a[4] - b[4]); spots.length = cap | 0;
   }
   const card = new THREE.PlaneGeometry(T.half * 2, T.half * 2); card.translate(0, T.cy, 0);
   const im = new THREE.MeshStandardMaterial({ map: T.imp, alphaTest: .32, alphaToCoverage: true, side: THREE.FrontSide, roughness: 1, color: 0xc0c4b0 });
@@ -60,6 +64,6 @@ export function buildTrees({ land, streets, index, R, quality }) {
   const mesh = new THREE.InstancedMesh(card, im, spots.length);
   mesh.frustumCulled = false;
   const o = new THREE.Object3D();
-  spots.forEach(([x, z, s], i) => { o.position.set(x, GROUND - 0.2, z); o.scale.setScalar(s * 1.25); o.updateMatrix(); mesh.setMatrixAt(i, o.matrix); });
+  spots.forEach(([x, z, s, y], i) => { o.position.set(x, y ?? GROUND - 0.2, z); o.scale.setScalar(s * 1.25); o.updateMatrix(); mesh.setMatrixAt(i, o.matrix); });
   return { mesh, count: spots.length };
 }

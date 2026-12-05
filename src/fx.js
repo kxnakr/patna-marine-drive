@@ -16,8 +16,12 @@ function canvasTex(w, h, draw) {
 }
 
 export class LifeFX {
-  constructor(scene, world, quality) {
+  // `layout` (optional, real-scale map: src/realmap/life.js) supplies the stalls, checkpoints and
+  // donut circles at real places; without it everything is laid out for the compressed world.
+  constructor(scene, world, quality, layout = null) {
     this.quality = quality; this.scene = scene; this.world = world; this.t = 0;
+    this.L = layout || { stalls: C.SAND_STALLS, drift: C.DRIFT };
+    this.hy = layout ? (x, z, y) => world.heightAt(x, z, y) : (x, z) => world.heightAt(x, z);
     this.stalls(scene, world);
     this.checkpoints(scene, world);
     this.drifters(scene, world);
@@ -28,8 +32,8 @@ export class LifeFX {
     const names = [['चाय', 'TEA STALL'], ['लिट्टी चोखा', 'LITTI CHOKHA'], ['गोलगप्पा', 'GOLGAPPA'], ['भुट्टा', 'BHUTTA'], ['मोमो', 'MOMOS'], ['नारियल पानी', 'COCONUT WATER'], ['चना चाट', 'CHANA CHAAT'], ['कुल्फी', 'KULFI']];
     const boardCols = ['#b3121c', '#0d5e2c', '#f0c419', '#1a3f8f', '#7a1f6b', '#e0601a', '#155e63', '#222'];
     const boards = [];
-    C.SAND_STALLS.forEach((st, i) => {
-      const y0 = world.heightAt(st.x, st.z);
+    this.L.stalls.forEach((st, i) => {
+      const y0 = world.heightAt(st.x, st.z), th = st.th ?? 0;
       const nm = names[i % names.length];
       const tex = canvasTex(512, 160, (c, w, h) => {
         c.fillStyle = boardCols[i % boardCols.length]; c.fillRect(0, 0, w, h);
@@ -39,13 +43,14 @@ export class LifeFX {
         c.font = 'bold 34px "Helvetica Neue", Arial, sans-serif'; c.fillText(nm[1], w / 2, 124);
       });
       const b = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.6), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0 }));
-      b.position.set(st.x - .965, y0 + 2.38, st.z); b.rotation.y = -Math.PI / 2; boards.push(b); scene.add(b);
+      b.position.set(st.x - .965 * Math.cos(th), y0 + 2.38, st.z + .965 * Math.sin(th)); b.rotation.y = th - Math.PI / 2; boards.push(b); scene.add(b);
     });
     // warm light pools on the sand under each stall (additive, night only)
     const pg = [], pt = canvasTex(128, 128, (g) => { const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64); gr.addColorStop(0, 'rgba(255,200,130,1)'); gr.addColorStop(0.5, 'rgba(255,170,90,.35)'); gr.addColorStop(1, 'rgba(255,150,60,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); });
-    for (const st of C.SAND_STALLS) {
+    for (const st of this.L.stalls) {
       const q = new THREE.PlaneGeometry(9, 9, 6, 6); q.rotateX(-Math.PI / 2);
-      const pa = q.attributes.position; for (let i = 0; i < pa.count; i++) { const x = st.x - 1.2 + pa.getX(i), z = st.z + pa.getZ(i); pa.setXYZ(i, x, world.heightAt(x, z) + 0.05, z); }
+      const th = st.th ?? 0, cx = st.x - 1.2 * Math.cos(th), cz = st.z + 1.2 * Math.sin(th);
+      const pa = q.attributes.position; for (let i = 0; i < pa.count; i++) { const x = cx + pa.getX(i), z = cz + pa.getZ(i); pa.setXYZ(i, x, world.heightAt(x, z) + 0.05, z); }
       pg.push(q);
     }
     const pm = new THREE.MeshBasicMaterial({ map: pt, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 });
@@ -77,8 +82,9 @@ export class LifeFX {
     const panelG = merge([panel, pb]);
     const cone = merge([paint(cyl(0.025, 0.17, 0.72, 12, 0, 0.38, 0), 0xff5a00), paint(cyl(0.085, 0.12, 0.12, 12, 0, 0.42, 0), 0xf4f4f4), paint(box(0.4, 0.04, 0.4, 0, 0.02, 0), 0x222222)]);
     const items = [];
-    const addItem = (kind, x, z, yaw) => items.push({ kind, x, z, yaw, y: world.heightAt(x, z), vx: 0, vy: 0, vz: 0, tilt: 0, roll: 0, spin: 0, live: false });
-    for (const z0 of C.CHECKPOINTS) for (const side of [1, -1]) {
+    const addItem = (kind, x, z, yaw, y0) => items.push({ kind, x, z, yaw, y: this.hy(x, z, y0), vx: 0, vy: 0, vz: 0, tilt: 0, roll: 0, spin: 0, live: false });
+    if (this.L.checkpoints) for (const it of this.L.checkpoints.items) addItem(it.kind, it.x, it.z, it.yaw, it.y);
+    else for (const z0 of C.CHECKPOINTS) for (const side of [1, -1]) {
       const dz = side;   // traffic direction on this side (+z on river side)
       for (let i = 0; i < 4; i++) addItem('bar', side * (11.5 - i * 0.12), z0 - dz * (i * 2.6), side * 0.18 + (R() - 0.5) * 0.12);
       for (let i = 0; i < 9; i++) addItem('cone', side * 10.0, z0 - dz * (12 + i * 3), 0);
@@ -86,7 +92,7 @@ export class LifeFX {
       addItem('bar', side * 2.0, z0 + dz * 6, Math.PI / 2);
     }
     // a long line of barricades along the market shoulder (vendors / parking control)
-    for (let z = -1009; z < -997; z += 2.4) addItem('bar', 12.1, z, Math.PI / 2 + (R() - 0.5) * 0.06);
+    if (!this.L.checkpoints) for (let z = -1009; z < -997; z += 2.4) addItem('bar', 12.1, z, Math.PI / 2 + (R() - 0.5) * 0.06);
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 });
     const pmat = new THREE.MeshStandardMaterial({ map: stripe, roughness: 0.6, side: THREE.FrontSide });
     const cmat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 });
@@ -99,9 +105,12 @@ export class LifeFX {
     // police Bolero with a light bar
     this.lightbars = [];
     const vd = A.veh.Bolero;
-    if (vd) C.CHECKPOINTS.forEach((z0, ci) => {
+    const jeeps = this.L.checkpoints ? this.L.checkpoints.jeeps : C.CHECKPOINTS.map((z0, ci) => {
       const side = ci % 2 === 0 ? 1 : -1;
-      const g = vd.node.clone(true); g.position.set(side * 11.0, 0, z0 + side * 9); g.rotation.set(0, side > 0 ? 0 : Math.PI, 0);
+      return { x: side * 11.0, y: 0, z: z0 + side * 9, yaw: side > 0 ? 0 : Math.PI };
+    });
+    if (vd) jeeps.forEach((j) => {
+      const g = vd.node.clone(true); g.position.set(j.x, j.y, j.z); g.rotation.set(0, j.yaw, 0);
       g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
       const bar = new THREE.Group();
       const red = new THREE.MeshBasicMaterial({ color: 0xff2020, toneMapped: false }), blue = new THREE.MeshBasicMaterial({ color: 0x2050ff, toneMapped: false });
@@ -110,7 +119,7 @@ export class LifeFX {
       bar.position.set(0, vd.H + 0.06, -0.1); g.add(bar); scene.add(g);
       this.lightbars.push({ red, blue });
       world.addOBB(g.position.x, g.position.z, vd.W / 2, vd.L / 2, g.rotation.y);
-      world.parked.push({ x: g.position.x, z: g.position.z, y: 0, yaw: g.rotation.y, speed: 0, dims: { W: vd.W, H: vd.H, L: vd.L } });
+      world.parked.push({ x: g.position.x, z: g.position.z, y: j.y, yaw: g.rotation.y, speed: 0, dims: { W: vd.W, H: vd.H, L: vd.L } });
     });
   }
   writeItem(it) {
@@ -137,7 +146,7 @@ export class LifeFX {
   // ---------- drifting SUVs on the sand ----------
   drifters(scene, world) {
     this.drift = [];
-    for (const d of C.DRIFT) {
+    for (const d of this.L.drift) {
       if (!A.veh[d.car]) continue;
       const v = new PlayerVehicle(scene, 'suv', d.car);
       v.spot?.removeFromParent(); v.spot?.target?.removeFromParent?.(); v.beam?.removeFromParent();
@@ -197,7 +206,7 @@ export class LifeFX {
       dirty = true;
       it.vy -= 14 * dt; it.x += it.vx * dt; it.y += it.vy * dt; it.z += it.vz * dt;
       it.yaw += it.spin * dt; it.tilt += (it.tw || 0) * dt;
-      const gy = this.world.heightAt(it.x, it.z);
+      const gy = this.hy(it.x, it.z, it.y);
       if (it.y <= gy) {
         it.y = gy; it.vy = Math.abs(it.vy) > 2 ? -it.vy * 0.25 : 0; it.vx *= 0.55; it.vz *= 0.55; it.spin *= 0.5; it.tw = 0;
         // settle lying on its side
@@ -213,7 +222,7 @@ export class LifeFX {
     for (const lb of this.lightbars) { lb.red.color.setRGB(ph < 2 ? a : 0.12, 0.05, 0.05); lb.blue.color.setRGB(0.04, 0.08, ph >= 2 ? a : 0.15); }
     // drifters: donuts with the nose tucked in, throttle surging
     for (const k of this.drift) {
-      const { d, v } = k, near = Math.abs(d.z - focus.z) < 320;
+      const { d, v } = k, near = this.L.near2d ? Math.hypot(d.x - focus.x, d.z - focus.z) < 320 : Math.abs(d.z - focus.z) < 320;
       if (near && this.quality.high && !v.detailed && !k.loading && hasHighModel(d.car)
         && Math.hypot(d.x - focus.x, d.z - focus.z) < 118) {
         k.loading = true;
@@ -243,7 +252,7 @@ export class LifeFX {
       v.vf = spd; v.steerAngle = -d.dir * 0.38; v.travel = spd * dt; v.roll = d.dir * 0.06; v.pitch = -0.02; v.braking = false; v.slip = 1;
       v.render(dt, night);
       // dust from the rear wheels
-      if (Math.abs(d.z - focus.z) < 200) {
+      if (this.L.near2d ? Math.hypot(d.x - focus.x, d.z - focus.z) < 200 : Math.abs(d.z - focus.z) < 200) {
         const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw), rx = Math.cos(v.yaw), rz = -Math.sin(v.yaw), L = v.dims.L * 0.36, W = v.dims.W * 0.45;
         for (const s of [-1, 1]) if (R() < dt * 38) this.puff(v.x - fx * L + rx * W * s, v.y + 0.25, v.z - fz * L + rz * W * s, -v.vx * 0.15, -v.vz * 0.15);
       }

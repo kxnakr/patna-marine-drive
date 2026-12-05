@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { rng } from './geo.js';
 
 const rnd = Math.random;
 function cv(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
@@ -189,22 +190,32 @@ export function streakTexture() {
 }
 
 export function waterNormal() {
-  const S = 256; const [c, g] = cv(S, S);
-  const img = g.createImageData(S, S);
-  const h = new Float32Array(S * S);
-  for (let k = 0; k < 7; k++) {
-    const fx = (1 + (rnd() * 6 | 0)), fy = (1 + (rnd() * 6 | 0)), ph = rnd() * 6.28, amp = 1 / (1 + k * 0.6);
-    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) h[y * S + x] += Math.sin((x * fx + y * fy) / S * 6.283 * 2 + ph) * amp;
+  const size = 256, [canvas, ctx] = cv(size,size);
+  const height = new Float32Array(size*size);
+  const image = ctx.createImageData(size,size);
+  // Periodic height noise makes a mipmapped normal texture without repeated straight swells.
+  const random = rng(43019);
+  for (let octave = 0; octave < 4; octave++) {
+    const cells = 8 << octave, samples = Array.from({length:cells*cells}, random);
+    const amplitude = .63 ** octave;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const u=x*cells/size,v=y*cells/size,i=Math.floor(u),j=Math.floor(v);
+      const s=u-i,t=v-j, sx=s*s*(3-2*s), sy=t*t*(3-2*t);
+      const ni=(i+1)%cells,nj=(j+1)%cells,a=j*cells,b=nj*cells;
+      const n=THREE.MathUtils.lerp(samples[a+i],samples[a+ni],sx);
+      const m=THREE.MathUtils.lerp(samples[b+i],samples[b+ni],sx);
+      height[y*size+x] += THREE.MathUtils.lerp(n,m,sy)*amplitude;
+    }
   }
-  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-    const dx = h[y * S + (x + 1) % S] - h[y * S + (x + S - 1) % S];
-    const dy = h[((y + 1) % S) * S + x] - h[((y + S - 1) % S) * S + x];
-    const n = new THREE.Vector3(-dx * 0.6, -dy * 0.6, 1).normalize();
-    const i = (y * S + x) * 4;
-    img.data[i] = (n.x * 0.5 + 0.5) * 255; img.data[i + 1] = (n.y * 0.5 + 0.5) * 255; img.data[i + 2] = (n.z * 0.5 + 0.5) * 255; img.data[i + 3] = 255;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const dx = height[y*size+(x+1)%size]-height[y*size+(x+size-1)%size];
+    const dy = height[((y+1)%size)*size+x]-height[((y+size-1)%size)*size+x];
+    const len = Math.hypot(dx,dy,.63), i = (y*size+x)*4;
+    image.data[i]=127.5*(1-dx/len); image.data[i+1]=127.5*(1-dy/len);
+    image.data[i+2]=127.5*(1+.63/len); image.data[i+3]=255;
   }
-  g.putImageData(img, 0, 0);
-  return tex(c, { srgb: false });
+  ctx.putImageData(image,0,0);
+  return tex(canvas,{srgb:false});
 }
 
 // Text board. Returns a texture.
@@ -231,4 +242,21 @@ export function tharPlate() {
   g.fillStyle = '#1d252b'; g.font = 'bold 60px Helvetica, Arial, sans-serif'; g.fillText('BR 01 AS 5472',282,77,414);
   for (const x of [78,487]) { g.beginPath(); g.arc(x,17,4,0,Math.PI*2); g.fill(); }
   return tex(canvas,{ repeat:false });
+}
+
+export function wakeTexture() {
+  const size = 128, canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d'), img = ctx.createImageData(size,size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const along = y / size, across = Math.abs(x / size - .5);
+    const arms = Math.exp(-Math.pow((across-.038-.34*along)/.018,2));
+    const churn = Math.exp(-Math.pow(across/(.027+along*.067),2))*.43;
+    const ripple = .56+.44*Math.sin(along*170+across*61);
+    const fade = Math.sin(Math.PI*along)**.8*(1-along);
+    const i=(y*size+x)*4;
+    img.data.set([232,223,199,Math.floor(255*fade*(arms*ripple+churn))],i);
+  }
+  ctx.putImageData(img,0,0);
+  return new THREE.CanvasTexture(canvas);
 }

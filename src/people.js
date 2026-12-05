@@ -3,6 +3,7 @@ import * as SkeletonUtils from '../lib/addons/SkeletonUtils.js';
 import { A } from './assets.js';
 
 import { getBones, reach } from './rig.js';
+import { GroundReaction } from './reaction.js';
 
 const Y = new THREE.Vector3(0, 1, 0);
 const phoneGeo = new THREE.BoxGeometry(.068,.119,.012);
@@ -17,13 +18,13 @@ export const PUNCH_CONTACT = 0.195;
 export const PUNCH_LENGTH = 0.49;
 
 export function gaitFor(tpl, speed, gait = 'walk') {
-  return speed > 2.55 ? 'run' : tpl.gaits[gait] ? gait : 'walk';
+  return speed > 2.55 && tpl.clips.run ? 'run' : tpl.gaits[gait] ? gait : 'walk';
 }
 
 export function advanceGait(p, tpl, distance, speed, gait, scale = 1) {
   const name = gaitFor(tpl, speed, gait);
-  const stride = tpl.gaits[name].stride * scale;
-  p.phase = ((p.phase ?? p.ph ?? 0) + distance / stride) % 1;
+  const stride = (tpl.gaits[name]?.stride || 1.25) * scale;
+  p.phase = ((p.phase ?? p.ph ?? 0) + distance / stride + 1) % 1;
 }
 
 // One animated person (a clone of a template) with idle / walk / run actions.
@@ -40,12 +41,42 @@ export class Avatar {
     this.bones = getBones(this.root);
     this.feet = ['Left', 'Right'].map((side) => ({
       thigh: this.bones[side + 'UpLeg'], shin: this.bones[side + 'Leg'], ankle: this.bones[side + 'Foot'],
+      toe: this.bones[side + 'ToeBase'],
       lock: new THREE.Vector3(), planted: false, weight: 0,
     }));
     this.pt = 0; this.pside = 1; this.phase = 0; this.fw = 0; this.lunge = 0; this.tempo = 1; this.seed = Math.random() * 6.28;
   }
+  dispose() {
+    this.root.removeFromParent();
+    this.mixer.stopAllAction(); this.mixer.uncacheRoot(this.root);
+    for (const skeleton of new Set(this.meshes.map(m => m.skeleton).filter(Boolean))) skeleton.dispose();
+  }
+
+  handTo(side, point, influence = 1) {
+    pole.set(side === 'Left' ? .45 : -.45, -.92, -.18).applyAxisAngle(Y, this.root.rotation.y);
+    reach(this.bones[`${side}Arm`], this.bones[`${side}ForeArm`], this.bones[`${side}Hand`], point, pole, influence);
+  }
+
+  footTo(index, point, influence = 1) {
+    const f = this.feet[index];
+    pole.set(0, .18, 1).applyAxisAngle(Y, this.root.rotation.y);
+    reach(f.thigh, f.shin, f.ankle, point, pole, influence);
+  }
+
+  seatPose(style, weight, hip, pitch = 0, roll = 0, look = 0, placement = weight) {
+    const pose = seatedRig(this.tpl, style);
+    for (const [key, rotation] of pose) this.bones[key]?.quaternion.slerp(rotation, weight);
+    this.bones.Spine?.rotateX(pitch);
+    this.bones.Spine1?.rotateZ(roll);
+    this.bones.Head?.rotateY(look);
+    if (hip && this.bones.Hips) {
+      this.bones.Hips.getWorldPosition(current);
+      this.root.position.addScaledVector(target.subVectors(hip, current), placement);
+    }
+    this.root.updateMatrixWorld(true);
+  }
   punch(side = 1) {
-    if (this.pt > 0) return false;
+    if (this.pt > 0 || !this.tpl.combat.jab || !this.tpl.combat.cross) return false;
     this.pt = 1e-4; this.pside = side;
     // mix the strikes like a real street fight: jabs from the lead hand, crosses and wild hooks from the rear
     const c = this.tpl.combat;
@@ -89,7 +120,7 @@ export class Avatar {
 
   upperBody(flinch) {
     const t = this.pt, strike = this.strike, fw = this.fw;
-    if (fw > 0.01) {
+    if (fw > 0.01 && this.tpl.combat.jab) {
       // a live guard: hands breathe in and out of the jab's chamber; the torso stays mostly upright
       const g = this.gt * this.tempo, jab = this.tpl.combat.jab;
       this.blendUpper(jab, jab.contact * (0.3 + 0.08 * (0.5 + 0.5 * Math.sin(g * 4.6))), 0.9 * fw, 0.3);
@@ -102,7 +133,7 @@ export class Avatar {
     }
     if (flinch > 0.02) {
       const hit = this.flinchClip || this.tpl.combat.recoil;
-      this.blendUpper(hit, (1 - flinch) * hit.duration, Math.sin(Math.PI * Math.min(1, flinch * 1.15)), this.heavy ? 1 : 0.7);
+      if (hit) this.blendUpper(hit, (1 - flinch) * hit.duration, Math.sin(Math.PI * Math.min(1, flinch * 1.15)), this.heavy ? 1 : 0.7);
     } else { this.flinchClip = null; this.heavy = false; }
     this.root.updateMatrixWorld(true);
   }
@@ -159,7 +190,7 @@ export class Avatar {
     reach(arm,hinge,hand,target,pole);
   }
 
-  plantFeet(name, phase, dt, groundAt) {
+  plantFeet(name, phase, dt, groundAt, motion) {
     const gait = this.tpl.gaits[name];
     const curvePhase = gait ? (phase + gait.offset) % 1 : 0;
     this.root.updateMatrixWorld(true);
@@ -168,21 +199,31 @@ export class Avatar {
       const curve = gait?.contacts[i];
       const frame = curvePhase * (curve?.length || 0);
       const ix = Math.floor(frame);
-      const contact = groundAt && curve ? THREE.MathUtils.lerp(curve[ix], curve[(ix + 1) % curve.length], frame - ix) : 0;
+      const contact = !groundAt ? 0 : curve ? THREE.MathUtils.lerp(curve[ix], curve[(ix + 1) % curve.length], frame - ix)
+        : motion.standing && (!f.planted || f.weight > .15) ? 1 : 0;
       f.ankle.getWorldPosition(current);
-      if (contact > 0.65 && !f.planted) {
+      if (contact > 0.60 && !f.planted) {
         f.lock.copy(current);
         const ground = groundAt(current.x, current.z, this.root.position.y);
-        f.lock.y += THREE.MathUtils.clamp(ground - this.root.position.y, -0.10, 0.10);
+        f.lock.y += THREE.MathUtils.clamp(ground - this.root.position.y, -0.25, 0.24);
         f.planted = true;
+        if (curve) motion.onStep?.(f.lock, i);
       }
-      if (contact < 0.24 || f.lock.distanceTo(current) > 0.29) f.planted = false;
+      if (contact < 0.28 || f.lock.distanceTo(current) > 0.32) f.planted = false;
       f.weight = THREE.MathUtils.lerp(f.weight, f.planted ? contact : 0, 1 - Math.exp(-dt * 30));
       if (f.weight < 0.03) return;
-      target.copy(f.lock).sub(current).clampLength(0, 0.18).multiplyScalar(f.weight).add(current);
+      target.copy(f.lock).sub(current).clampLength(0, 0.30).multiplyScalar(f.weight).add(current);
       pole.set(0, 0.18, 1).applyAxisAngle(Y, this.root.rotation.y);
       f.ankle.getWorldQuaternion(f.rotation ||= new THREE.Quaternion());
       reach(f.thigh, f.shin, f.ankle, target, pole);
+      if (groundAt && motion.alignFeet && f.planted) {
+        const yaw=this.root.rotation.y, sx=Math.sin(yaw)*.16, sz=Math.cos(yaw)*.16;
+        const forward=groundAt(f.lock.x+sx,f.lock.z+sz,this.root.position.y);
+        const rear=groundAt(f.lock.x-sx,f.lock.z-sz,this.root.position.y);
+        pole.set(Math.cos(yaw),0,-Math.sin(yaw));
+        q.setFromAxisAngle(pole,THREE.MathUtils.clamp(-Math.atan2(forward-rear,.32),-.28,.28)*f.weight);
+        f.rotation.premultiply(q);
+      }
       f.ankle.parent.getWorldQuaternion(pq);
       f.ankle.quaternion.copy(pq.invert().multiply(f.rotation));
       f.ankle.updateMatrixWorld(true);
@@ -235,7 +276,12 @@ export class Avatar {
   move(speed, dt, act = 'idle', gait = 'walk', head = 0, motion = {}) {
     const { groundAt, fighting = false, flinch = 0, lockFeet = true, idle = 'idle', tempo = 1 } = motion;
     this.gt = (this.gt || 0) + dt; this.tempo = tempo;
-    if (motion.down && this.tpl.clips[motion.down[0]]) { this.downPose(motion.down[0], motion.down[1], dt); return; }
+    if (motion.down && this.tpl.clips[motion.down[0]]) {
+      this.downPose(motion.down[0], motion.down[1], dt);
+      if (motion.reaction) (this.reaction ||= new GroundReaction()).apply(this,dt,motion.groundAt,motion.reaction);
+      return;
+    }
+    this.reaction?.reset();
     this.fw = THREE.MathUtils.lerp(this.fw || 0, fighting ? 1 : 0, 1 - Math.exp(-dt * 6));
     if (this.fw < 0.004) this.fw = 0;
     if (flinch > 0.9 && !this.flinchClip) {
@@ -269,6 +315,15 @@ export class Avatar {
       }
     }
     this.mixer.update(dt);
+    if (motion.balance) {
+      const { lean = 0, turn = 0 } = motion.balance;
+      this.bones.Hips?.rotateY(turn * .14);
+      this.bones.Spine?.rotateX(lean * .6);
+      this.bones.Spine1?.rotateZ(-turn * .24);
+      this.bones.Spine2?.rotateY(-turn * .20);
+      this.bones.Head?.rotateX(-lean * .28);
+      this.bones.Head?.rotateZ(turn * .12);
+    }
     this.streetAction(speed < .25 && !fighting && !this.pt ? act : null, this.mixer.time);
     this.hy = THREE.MathUtils.lerp(this.hy || 0, head, 1 - Math.exp(-dt * 4));
     if ((Math.abs(this.hy) > 0.02 || flinch > 0) && this.bones.Head) {
@@ -293,7 +348,7 @@ export class Avatar {
     if (stance > 0.01) this.fightFeet(dt, stance);
     else {
       for (const f of this.feet) f.ok = false;
-      if (lockFeet) this.plantFeet(want, phase, dt, groundAt);
+      if (lockFeet) this.plantFeet(want, phase, dt, groundAt, motion);
     }
     if (this.pt > 0) {
       this.pt += dt;
@@ -312,7 +367,12 @@ export class AvatarPool {
     this.count = 0;
   }
 
-  update(people, fx, fz, dt, rIn, visible, groundAt) {
+  adopt(person, avatar) {
+    this.scene.attach(avatar.root);
+    person.av = avatar; this.active.add(person); this.count++;
+  }
+
+  update(people, fx, fz, dt, rIn, visible, groundAt, levelAware = false) {
     const candidates = [];
     for (const p of people) {
       const d = Math.hypot(p.x - fx, p.z - fz);
@@ -333,8 +393,7 @@ export class AvatarPool {
           if (this.count >= this.capacity) {
             const old = this.free.find((list) => list.length)?.pop();
             if (old) {
-              old.root.removeFromParent(); old.mixer.stopAllAction(); old.mixer.uncacheRoot(old.root);
-              for (const m of old.meshes) m.skeleton?.dispose();
+              old.dispose();
               this.count--;
             }
           }
@@ -356,9 +415,10 @@ export class AvatarPool {
       if (d2 > 25 ** 2 && p.poseTime < 1/30 && !a.pt && !p.flinch && !f && !p.body && a.cur) continue;
       const poseTime = p.poseTime; p.poseTime = 0;
       a.move(f > 0 ? 0 : p.animSpeed || 0, poseTime, f > 0 ? 'idle' : p.act || 'idle', p.gait, p.head, {
-        phase: p.phase ?? p.ph, groundAt: f === 0 ? groundAt : null,
+        phase: p.phase ?? p.ph, groundAt: levelAware ? (x, z) => groundAt(x, z, p.y) : groundAt,
         lockFeet: d2 < 34 ** 2 && !down, fighting: p.mode === 'fight', flinch: p.flinch, down,
         idle: p.idle, tempo: p.tempo, heavy: p.heavy,
+        reaction: f > 0 && d2 < 22 ** 2 ? {time:p.mode === 'getup' ? p.upT : p.downT, recovering:p.mode === 'getup',vx:p.kx,vz:p.kz} : null,
       });
     }
   }
@@ -371,6 +431,7 @@ const X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
 // ---------- static posed people (bike riders, sitting) ----------
 // Rotate a bone in WORLD space about its own pivot (children follow).
 function rotWorld(bone, axis, ang) {
+  if (!bone?.parent) return;
   bone.parent.getWorldQuaternion(_q2);
   bone.getWorldQuaternion(_q);
   const d = new THREE.Quaternion().setFromAxisAngle(axis, ang);
@@ -378,17 +439,14 @@ function rotWorld(bone, axis, ang) {
   bone.updateMatrixWorld(true);
 }
 
-// Pose a clone of a template as a motorbike rider and bake it to static geometry (per material).
-// Returns [{geo, mat}] in rider space: hips at (0, hipY, 0), facing +Z.
-export function bakePose(tpl, pose = 'ride') {
-  const root = SkeletonUtils.clone(tpl.root);
+function poseRider(root, pose) {
   root.updateMatrixWorld(true);
   const bones = {}; root.traverse((o) => { if (o.isBone) bones[base(o.name)] = o; });
   const B = (n) => bones[n] || bones['mixamorig' + n];
   if (pose === 'ride' || pose === 'sit') {
     for (const s of ['Left', 'Right']) {
       rotWorld(B(s + 'UpLeg'), X, -1.45);
-      rotWorld(B(s + 'UpLeg'), Y, (s === 'Left' ? 1 : -1) * 0.12);
+      rotWorld(B(s + 'UpLeg'), Y, (s === 'Left' ? 1 : -1) * (pose === 'ride' ? .22 : .10));
       rotWorld(B(s + 'Leg'), X, pose === 'ride' ? 1.25 : 1.5);
     }
   }
@@ -397,13 +455,14 @@ export function bakePose(tpl, pose = 'ride') {
     for (const s of ['Left', 'Right']) {
       const sg = s === 'Left' ? 1 : -1;
       const arm = B(s + 'Arm');
+      const fore = B(s + 'ForeArm'), hand = B(s + 'Hand');
+      if (!arm || !fore || !hand) continue;
       // aim the upper arm forward-down toward the handlebar
       arm.getWorldPosition(_v); const fa = B(s + 'ForeArm').getWorldPosition(new THREE.Vector3());
       const cur = fa.sub(_v).normalize(), want = new THREE.Vector3(sg * 0.25, -0.55, 0.8).normalize();
       const d = new THREE.Quaternion().setFromUnitVectors(cur, want);
       arm.parent.getWorldQuaternion(_q2); arm.getWorldQuaternion(_q);
       arm.quaternion.copy(_q2.invert().multiply(d.multiply(_q))); arm.updateMatrixWorld(true);
-      const fore = B(s + 'ForeArm'), hand = B(s + 'Hand');
       fore.getWorldPosition(_v); const hp = hand.getWorldPosition(new THREE.Vector3());
       const cur2 = hp.sub(_v).normalize(), want2 = new THREE.Vector3(sg * 0.05, -0.2, 1).normalize();
       fore.parent.getWorldQuaternion(_q2); fore.getWorldQuaternion(_q);
@@ -411,7 +470,31 @@ export function bakePose(tpl, pose = 'ride') {
     }
   }
   root.updateMatrixWorld(true);
-  const hips = B('Hips').getWorldPosition(new THREE.Vector3());
+  return B;
+}
+
+const seatRigCache = new WeakMap();
+function seatedRig(template, style) {
+  if (!seatRigCache.has(template)) seatRigCache.set(template, new Map());
+  const cache = seatRigCache.get(template);
+  if (!cache.has(style)) {
+    const root = SkeletonUtils.clone(template.root);
+    if (style === 'bike') poseRider(root, 'ride');
+    else if (template.clips.sitC) {
+      const mixer = new THREE.AnimationMixer(root);
+      mixer.clipAction(template.clips.sitC).play(); mixer.setTime(.68);
+    } else poseRider(root, 'sit');
+    const pose = Object.entries(getBones(root)).map(([name, bone]) => [name, bone.quaternion.clone()]);
+    cache.set(style, pose);
+  }
+  return cache.get(style);
+}
+
+// Bake a low-cost distant rider, expressed relative to the hips and facing +Z.
+export function bakePose(tpl, pose = 'ride') {
+  const root = SkeletonUtils.clone(tpl.root);
+  const B = poseRider(root, pose);
+  const hips = (B('Hips') || root).getWorldPosition(new THREE.Vector3());
   const out = [];
   root.traverse((o) => {
     if (!o.isSkinnedMesh) return;

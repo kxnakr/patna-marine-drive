@@ -6,7 +6,8 @@ import { GROUND } from './data.js';
 
 const ATTACH = 14;   // a vertex this close to a carriageway centreline sits at deck level
 
-export function decodeLinks(list, terrainAt) {
+// endAt(x, z): height for a free end that meets a bridge deck or the Ganga Path at grade (real-roads), else null
+export function decodeLinks(list, terrainAt, endAt = null) {
   return list.map((l) => {
     const p = []; for (let i = 0; i < l.p.length; i += 2) p.push([l.p[i], l.p[i + 1]]);
     const n = p.length, s = [0];
@@ -14,8 +15,8 @@ export function decodeLinks(list, terrainAt) {
     // anchors: attached vertices at deck level, free ends at the ground
     const anchor = new Array(n).fill(null);
     for (let i = 0; i < n; i++) if (l.d[i] < ATTACH) anchor[i] = 0;
-    if (anchor[0] === null) anchor[0] = terrainAt(p[0][0], p[0][1]);
-    if (anchor[n - 1] === null) anchor[n - 1] = terrainAt(p[n - 1][0], p[n - 1][1]);
+    if (anchor[0] === null) anchor[0] = endAt?.(p[0][0], p[0][1]) ?? terrainAt(p[0][0], p[0][1]);
+    if (anchor[n - 1] === null) anchor[n - 1] = endAt?.(p[n - 1][0], p[n - 1][1]) ?? terrainAt(p[n - 1][0], p[n - 1][1]);
     const y = new Float64Array(n);
     let a = 0;
     for (let i = 0; i < n; i++) {
@@ -42,7 +43,7 @@ export class LinkIndex {
       }
     });
   }
-  // nearest link segment to (x, z) whose height is near `y` (if given): { l, d, y, hw, nx, nz }
+  // the link segment at (x, z) whose height is near `y` (if given), preferring one the point is inside: { l, d, y, hw, px, pz }
   query(x, z, y, out = {}) {
     const arr = this.map.get(Math.floor(x / this.cell) * 100003 + Math.floor(z / this.cell));
     if (!arr) return null;
@@ -54,7 +55,9 @@ export class LinkIndex {
       const px = ax + dx * t, pz = az + dz * t, d = Math.hypot(x - px, z - pz);
       const ly = l.y[i] + (l.y[i + 1] - l.y[i]) * t;
       if (y !== undefined && Math.abs(ly - y) > 3) continue;
-      if (d < bd) { bd = d; best = { l, d, y: ly, px, pz }; }
+      // rank by distance outside the road edge, so where links and decks overlap at a junction the one you are on wins
+      const ex = d - l.hw;
+      if (ex < bd) { bd = ex; best = { l, d, y: ly, px, pz }; }
     }
     if (!best) return null;
     Object.assign(out, best, { hw: best.l.hw });

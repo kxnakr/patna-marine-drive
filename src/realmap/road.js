@@ -3,11 +3,13 @@
 import * as THREE from 'three';
 import { Tiles } from './batch.js';
 import { EMB, CW_IN, CW_OUT, PARAPET } from './data.js';
+import { promenadeAt, PY } from './promenade.js';   // real-life: riverside promenade instead of the parapet
 
 const MEDIAN_MAX = 14;      // wider gaps get a kerb strip on each side and open ground between
 const UP = [0, 1, 0];
 
-export function buildRoad(cws, mats, tileSize = 500) {
+export function buildRoad(cws, mats, tileSize = 500, opts = {}) {
+  const withParapets = opts.parapets !== false;   // real-roads: parapets can be built later with openings (buildParapets)
   const T = new Tiles(tileSize);
   const lamps = [];
   const cConc = new THREE.Color(0xb9b4aa), cConcDark = new THREE.Color(0x8d8a84), cDeck = new THREE.Color(0x9e9a92);
@@ -21,14 +23,8 @@ export function buildRoad(cws, mats, tileSize = 500) {
       const out = [c.nx[i], 0, c.nz[i]], inn = [-c.nx[i], 0, -c.nz[i]];
       // asphalt
       T.get(mx, mz, 'road').quad(P(c, i, CW_IN, 0.02), P(c, i, CW_OUT, 0.02), P(c, j, CW_OUT, 0.02), P(c, j, CW_IN, 0.02), UP, [[0, v0], [1, v0], [1, v1], [0, v1]]);
-      // outer parapet (New Jersey style block, 1.0 m)
-      {
-        const a = CW_OUT, b = PARAPET + 0.15, h = 1.0;
-        const con = T.get(mx, mz, 'conc');
-        con.quad(P(c, i, a, 0), P(c, j, a, 0), P(c, j, a + 0.12, h), P(c, i, a + 0.12, h), inn, null, cConc);
-        con.quad(P(c, i, a + 0.12, h), P(c, j, a + 0.12, h), P(c, j, b, h), P(c, i, b, h), UP, null, cConc);
-        con.quad(P(c, i, b, h), P(c, j, b, h), P(c, j, b, bridge ? -1.9 : -0.4), P(c, i, b, bridge ? -1.9 : -0.4), out, null, cConcDark);
-      }
+      // outer parapet (New Jersey style block, 1.0 m); [real-river] opts.gap opens it at the at-grade ghats
+      if (withParapets && !(opts.gap && opts.gap(c, i))) parapet(T, c, i, j, 1);
       // median side
       const g0 = Math.min(c.gap[i], MEDIAN_MAX), g1 = Math.min(c.gap[j], MEDIAN_MAX);
       if (c.gap[i] > -CW_IN + 0.25) {
@@ -39,10 +35,8 @@ export function buildRoad(cws, mats, tileSize = 500) {
           T.get(mx, mz, 'conc').quad(P(c, i, CW_IN, 0), P(c, j, CW_IN, 0), P(c, j, CW_IN, 0.24), P(c, i, CW_IN, 0.24), out, null, cKerbY);
         } else {
           // separated carriageways: inner parapet, then open air (viaduct) or an embankment slope
-          const a = CW_IN, h = 1.0, con = T.get(mx, mz, 'conc');
-          con.quad(P(c, i, a, 0), P(c, j, a, 0), P(c, j, a - 0.12, h), P(c, i, a - 0.12, h), out, null, cConc);
-          con.quad(P(c, i, a - 0.12, h), P(c, j, a - 0.12, h), P(c, j, a - 0.5, h), P(c, i, a - 0.5, h), UP, null, cConc);
-          con.quad(P(c, i, a - 0.5, h), P(c, j, a - 0.5, h), P(c, j, a - 0.5, bridge ? -1.9 : -0.4), P(c, i, a - 0.5, bridge ? -1.9 : -0.4), inn, null, cConcDark);
+          const a = CW_IN;
+          if (withParapets) parapet(T, c, i, j, -1);
           if (!bridge) {
             const w = Math.min(EMB * 2, c.gap[i] - 0.5 + CW_IN);
             T.get(mx, mz, 'slope').quad(P(c, i, a - 0.5, -0.4), P(c, j, a - 0.5, -0.4), P(c, j, a - 0.5 - w, -EMB - 0.3), P(c, i, a - 0.5 - w, -EMB - 0.3), [inn[0], 1, inn[2]]);
@@ -50,10 +44,14 @@ export function buildRoad(cws, mats, tileSize = 500) {
         }
       }
       if (bridge) {
-        // deck soffit
+        // deck soffit, then a trapezoidal box girder under each carriageway (real-roads)
         const lo = c.gap[i] > MEDIAN_MAX ? CW_IN - 0.5 : -g0, lo1 = c.gap[j] > MEDIAN_MAX ? CW_IN - 0.5 : -g1;
-        T.get(mx, mz, 'conc').quad(P(c, i, lo, -1.9), P(c, i, PARAPET + 0.15, -1.9), P(c, j, PARAPET + 0.15, -1.9), P(c, j, lo1, -1.9), [0, -1, 0], null, cDeck);
-      } else {
+        const con = T.get(mx, mz, 'conc');
+        con.quad(P(c, i, lo, -1.0), P(c, i, PARAPET + 0.15, -1.0), P(c, j, PARAPET + 0.15, -1.0), P(c, j, lo1, -1.0), [0, -1, 0], null, cDeck);
+        const gc = (CW_IN + CW_OUT) / 2;
+        for (const sg of [-1, 1]) con.quad(P(c, i, gc + sg * 4.6, -1.0), P(c, j, gc + sg * 4.6, -1.0), P(c, j, gc + sg * 2.7, GIRDER), P(c, i, gc + sg * 2.7, GIRDER), [c.nx[i] * sg, -0.7, c.nz[i] * sg], null, cDeck);
+        con.quad(P(c, i, gc - 2.7, GIRDER), P(c, i, gc + 2.7, GIRDER), P(c, j, gc + 2.7, GIRDER), P(c, j, gc - 2.7, GIRDER), [0, -1, 0], null, cDeck);
+      } else if (!(opts.noRiverSlope && c.dir === 1)) {   // [real-river] river side: stone pitching in riverside.js
         // embankment slope on the outside, 1:2 down to the ground
         T.get(mx, mz, 'slope').quad(P(c, i, PARAPET + 0.15, -0.4), P(c, j, PARAPET + 0.15, -0.4), P(c, j, PARAPET + 0.15 + EMB * 2, -EMB - 0.3), P(c, i, PARAPET + 0.15 + EMB * 2, -EMB - 0.3), [out[0], 1, out[2]]);
       }
@@ -61,6 +59,7 @@ export function buildRoad(cws, mats, tileSize = 500) {
     // piers under the viaduct every ~32 m (one per carriageway, under its centre)
     for (let i = 4; i < c.n - 4; i += 8) {
       if (c.b[i] !== 1) continue;
+      if (opts.skipPier?.(c.x[i] + c.nx[i] * 1.6, c.z[i] + c.nz[i] * 1.6)) continue;
       const x = c.x[i] + c.nx[i] * 1.6, z = c.z[i] + c.nz[i] * 1.6, yaw = Math.atan2(c.nx[i], c.nz[i]);
       const con = T.get(x, z, 'conc');
       pier(con, x, z, yaw, cConc, cConcDark);
@@ -78,24 +77,60 @@ export function buildRoad(cws, mats, tileSize = 500) {
   return { tiles: T, lamps };
 }
 
+const GIRDER = -2.6;   // box girder soffit under the viaduct deck
 function pier(b, x, z, yaw, c1, c2) {
+  // a rounded column (12 sides) under each carriageway with a hammerhead cap that tapers under the girder
   // local frame: a along the normal (across the road), w along the road
   const nx = Math.sin(yaw), nz = Math.cos(yaw), tx = nz, tz = -nx;
   const pt = (a, w, y) => [x + nx * a + tx * w, y, z + nz * a + tz * w];
-  const hw = 1.1, hd = 0.8, top = -1.9, bot = -EMB - 0.4;
-  const faces = [[hw, 0], [-hw, 0], [0, hd], [0, -hd]];
-  for (const [fa, fw] of faces) {
-    const n = [nx * Math.sign(fa) + tx * Math.sign(fw), 0, nz * Math.sign(fa) + tz * Math.sign(fw)];
-    if (fa) b.quad(pt(fa, -hd, bot), pt(fa, hd, bot), pt(fa, hd, top - 0.9), pt(fa, -hd, top - 0.9), n, null, c2);
-    else b.quad(pt(-hw, fw, bot), pt(hw, fw, bot), pt(hw, fw, top - 0.9), pt(-hw, fw, top - 0.9), n, null, c2);
+  const top = GIRDER, bot = -EMB - 0.4, capH = 1.3, r = 0.95, SIDES = 12;
+  for (let k = 0; k < SIDES; k++) {
+    const a0 = k / SIDES * Math.PI * 2, a1 = (k + 1) / SIDES * Math.PI * 2, am = (a0 + a1) / 2;
+    const n = [nx * Math.cos(am) + tx * Math.sin(am), 0, nz * Math.cos(am) + tz * Math.sin(am)];
+    b.quad(pt(Math.cos(a0) * r, Math.sin(a0) * r, bot), pt(Math.cos(a1) * r, Math.sin(a1) * r, bot), pt(Math.cos(a1) * r, Math.sin(a1) * r, top - capH), pt(Math.cos(a0) * r, Math.sin(a0) * r, top - capH), n, null, c2);
   }
-  // pier cap
-  const cw = 4.6, cd = 1.0;
+  // hammerhead: wide at the top (bearings for the girder), narrowing to the column
+  const cw = 3.8, cb = 1.25, cd = 0.95;
   for (const s of [-1, 1]) {
-    b.quad(pt(-cw, s * cd, top - 0.9), pt(cw, s * cd, top - 0.9), pt(cw, s * cd, top), pt(-cw, s * cd, top), [tx * s, 0, tz * s], null, c1);
-    b.quad(pt(s * cw, -cd, top - 0.9), pt(s * cw, cd, top - 0.9), pt(s * cw, cd, top), pt(s * cw, -cd, top), [nx * s, 0, nz * s], null, c1);
+    b.quad(pt(-cb, s * cd, top - capH), pt(cb, s * cd, top - capH), pt(cw, s * cd, top), pt(-cw, s * cd, top), [tx * s, 0, tz * s], null, c1);
+    b.quad(pt(s * cb, -cd, top - capH), pt(s * cb, cd, top - capH), pt(s * cw, cd, top), pt(s * cw, -cd, top), [nx * s, -0.6, nz * s], null, c1);
   }
-  b.quad(pt(-cw, -cd, top - 0.9), pt(cw, -cd, top - 0.9), pt(cw, cd, top - 0.9), pt(-cw, cd, top - 0.9), [0, -1, 0], null, c1);
+  b.quad(pt(-cb, -cd, top - capH), pt(cb, -cd, top - capH), pt(cb, cd, top - capH), pt(-cb, cd, top - capH), [0, -1, 0], null, c1);
+  // bearing pads
+  for (const a of [-2.1, 2.1]) for (const s of [-1, 1]) b.quad(pt(a - 0.35, s * 0.35, top + 0.02), pt(a + 0.35, s * 0.35, top + 0.02), pt(a + 0.35, s * 0.35, top + 0.2), pt(a - 0.35, s * 0.35, top + 0.2), [tx * s, 0, tz * s], null, c2);
+}
+
+// The Ganga Path's parapets (New Jersey style, 1.0 m) with openings where ramps and links join at grade.
+// side +1 = outer edge, -1 = inner edge of a separated carriageway. gaps: [{ c, i0, i1, side }] (bridges-real.js parapetGaps)
+export function buildParapets(cws, gaps = [], tileSize = 500) {
+  const T = new Tiles(tileSize);
+  const open = new Map();
+  for (const g of gaps) { let s = open.get(g.c); if (!s) open.set(g.c, s = new Set()); for (let i = g.i0; i <= g.i1; i++) { s.add(i * g.side); if (g.ghat) s.add('g' + i); } }
+  for (const c of cws) {
+    const o = open.get(c);
+    for (let i = 0; i + 1 < c.n; i++) {
+      if (!(o && o.has(i))) parapet(T, c, i, i + 1, 1);
+      else if (promenadeAt(c, i) && o.has('g' + i)) parapet(T, c, i, i + 1, 1);   // real-life: ghats open through the promenade railing, the kerb stays
+      else T.get(c.x[i], c.z[i], 'conc').quad([c.x[i] + c.nx[i] * (PARAPET + 0.15), 0.02, c.z[i] + c.nz[i] * (PARAPET + 0.15)], [c.x[i + 1] + c.nx[i + 1] * (PARAPET + 0.15), 0.02, c.z[i + 1] + c.nz[i + 1] * (PARAPET + 0.15)], [c.x[i + 1] + c.nx[i + 1] * (PARAPET + 0.15), c.b[i] ? -1.0 : -0.4, c.z[i + 1] + c.nz[i + 1] * (PARAPET + 0.15)], [c.x[i] + c.nx[i] * (PARAPET + 0.15), c.b[i] ? -1.0 : -0.4, c.z[i] + c.nz[i] * (PARAPET + 0.15)], [c.nx[i], 0, c.nz[i]], null, new THREE.Color(0x8d8a84));
+      if (c.gap[i] > MEDIAN_MAX && !(o && o.has(-i))) parapet(T, c, i, i + 1, -1);
+    }
+  }
+  return T;
+}
+function parapet(T, c, i, j, side) {
+  const P = (k, off, y) => [c.x[k] + c.nx[k] * off, y, c.z[k] + c.nz[k] * off];
+  const mx = (c.x[i] + c.x[j]) / 2, mz = (c.z[i] + c.z[j]) / 2, con = T.get(mx, mz, 'conc'), bridge = c.b[i] === 1, h = 1.0;
+  const out = [c.nx[i] * side, 0, c.nz[i] * side], inn = [-out[0], 0, -out[2]];
+  const cConc = new THREE.Color(0xb9b4aa), cDark = new THREE.Color(0x8d8a84), bot = bridge ? -1.0 : -0.4;
+  const a = side > 0 ? CW_OUT : CW_IN, b = side > 0 ? PARAPET + 0.15 : CW_IN - 0.5, s = side;
+  if (side > 0 && promenadeAt(c, i)) {   // real-life: low kerb up to the promenade paving (src/realmap/promenade.js)
+    con.quad(P(i, a, 0), P(j, a, 0), P(j, a, PY), P(i, a, PY), inn, null, cConc);
+    con.quad(P(i, a, PY), P(j, a, PY), P(j, b, PY), P(i, b, PY), UP, null, cDark);
+    return;
+  }
+  con.quad(P(i, a, 0), P(j, a, 0), P(j, a + 0.12 * s, h), P(i, a + 0.12 * s, h), inn, null, cConc);
+  con.quad(P(i, a + 0.12 * s, h), P(j, a + 0.12 * s, h), P(j, b, h), P(i, b, h), UP, null, cConc);
+  con.quad(P(i, b, h), P(j, b, h), P(j, b, bot), P(i, b, bot), out, null, cDark);
 }
 
 // Instanced median lamp posts. Returns { meshes, lampPos }.
@@ -133,4 +168,50 @@ function mergeAll(list) {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   g.setIndex(idx);
   return g;
+}
+
+// Median planting (real-roads): clipped dusty shrubs and the odd bougainvillea on the raised median,
+// clear of the median lamps. One instanced mesh.
+export function buildMedianShrubs(cws, R = Math.random, quality = {}) {
+  const cw = cws[0], pts = [];
+  const every = quality.low ? 3 : 2;
+  for (let i = 1; i < cw.n - 1; i += every) {
+    const g = cw.gap[i];
+    if (g < 1.6 || g > MEDIAN_MAX) continue;
+    if (Math.abs(((i - 3) % 9 + 9) % 9) < 1) continue;   // a lamp stands here
+    const along = (R() - 0.5) * 2.4, across = (R() - 0.5) * Math.max(0, Math.min(g, 3) - 1.2);
+    const off = -g + across;
+    pts.push([cw.x[i] + cw.nx[i] * off + cw.tx[i] * along, cw.z[i] + cw.nz[i] * off + cw.tz[i] * along, R()]);
+  }
+  // a clipped bush = three overlapping lumpy blobs (one geometry, instanced)
+  const blob = (r, x, y, z, seed) => {
+    const g = new THREE.IcosahedronGeometry(r, 1), p = g.attributes.position;
+    const nm = g.attributes.normal;
+    for (let k = 0; k < p.count; k++) {
+      const vx = p.getX(k), vy = p.getY(k), vz = p.getZ(k), n = 1 + 0.16 * Math.sin(vx * 9.1 + seed) * Math.cos(vz * 8.3 + vy * 7.7);
+      p.setXYZ(k, vx * n + x, Math.max(-r * 0.35, vy) * n * 0.8 + y, vz * n + z);
+      const L = Math.hypot(vx, vy * 1.2 + r * 0.3, vz) || 1; nm.setXYZ(k, vx / L, (vy * 1.2 + r * 0.3) / L, vz / L);   // soft, sky-facing normals
+    }
+    return g;
+  };
+  const parts = [blob(0.5, 0, 0.42, 0, 1), blob(0.42, 0.42, 0.34, 0.12, 2), blob(0.4, -0.36, 0.32, -0.16, 3)];
+  const geo = mergeAll(parts);
+  geo.translate(0, 0.22, 0);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+  // chunks of ~200 along the road so each is frustum-culled on its own
+  const meshes = [], o = new THREE.Object3D(), col = new THREE.Color(), CH = 200;
+  const greens = [0x4b5532, 0x535c36, 0x46512f, 0x5c613c, 0x4f5a36], bloom = [0x8a4a62, 0x94546a, 0x7e4a5e];
+  for (let c0 = 0; c0 < pts.length; c0 += CH) {
+    const part = pts.slice(c0, c0 + CH), im = new THREE.InstancedMesh(geo, mat, part.length);
+    part.forEach(([x, z, r], j) => {
+      const k = c0 + j, big = r > 0.93, s = big ? 1.3 + r * 0.2 : 0.8 + r * 0.4;
+      o.position.set(x, 0, z); o.rotation.set(0, r * 6.28, 0); o.scale.set(s * (0.9 + r * 0.3), s * (big ? 1.25 : 0.9), s); o.updateMatrix();
+      im.setMatrixAt(j, o.matrix);
+      col.setHex(big && r > 0.975 ? bloom[k % 3] : greens[k % greens.length]); col.multiplyScalar(0.92 + 0.16 * ((k * 7919) % 13) / 13);
+      im.setColorAt(j, col);
+    });
+    im.castShadow = true; im.receiveShadow = true; im.computeBoundingSphere();
+    meshes.push(im);
+  }
+  return { meshes, count: pts.length };
 }

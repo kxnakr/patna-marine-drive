@@ -1,4 +1,4 @@
-// Browser-synthesized vehicle and street sound. M toggles audio.
+// Browser-synthesized vehicle and street sound. N toggles audio.
 export class Sound {
   constructor() { this.ctx = null; this.on = false; }
   init() {
@@ -83,6 +83,24 @@ export class Sound {
     }
   }
 
+  siren(unit, focus, yaw, time) {
+    if (!this.ctx || !this.on) return;
+    if (!unit && !this.policeTone) return;
+    const c=this.ctx;
+    if (!this.policeTone) {
+      const osc=c.createOscillator(), pan=c.createStereoPanner(), gain=c.createGain();
+      osc.type='triangle'; gain.gain.value=0;
+      osc.connect(gain).connect(pan).connect(this.master); osc.start();
+      this.policeTone={osc,pan,gain};
+    }
+    const {osc,pan,gain}=this.policeTone;
+    const dx=(unit?.x ?? focus.x)-focus.x, dz=(unit?.z ?? focus.z)-focus.z;
+    const d=Math.hypot(dx,dz);
+    gain.gain.setTargetAtTime(unit ? .17/(1+(d/28)**2) : 0,c.currentTime,.10);
+    pan.pan.setTargetAtTime(Math.max(-1,Math.min(1,(dx*Math.cos(yaw)-dz*Math.sin(yaw))/Math.max(1,d))),c.currentTime,.08);
+    osc.frequency.setTargetAtTime(705+192*Math.sin(time*9.4),c.currentTime,.034);
+  }
+
   horn(pan = 0, loudness = .16) {
     if (!this.ctx || !this.on) return;
     const c = this.ctx, t = c.currentTime, g = c.createGain(), stereo = c.createStereoPanner();
@@ -95,6 +113,30 @@ export class Sound {
       o.type = 'triangle'; o.frequency.value = f; lp.type = 'lowpass'; lp.frequency.value = 1450;
       o.connect(lp).connect(g); o.start(t); o.stop(t + 0.39);
     }
+  }
+  contact(event, point, listener, yaw) {
+    if (!this.ctx || !this.on) return;
+    const profiles = {
+      step:[420,.104,.13], pavers:[690,.092,.12], sand:[900,.145,.09], land:[175,.23,.18],
+      handle:[1850,.07,.16], hinge:[1180,.32,.07], close:[245,.21,.24],
+      mount:[710,.18,.12], seat:[540,.16,.075], shock:[175,.22,.14], startle:[730,.19,.09],
+    };
+    const [frequency,duration,volume] = profiles[event] || profiles.step;
+    const dx=point.x-listener.x, dz=point.z-listener.z;
+    const distance=Math.hypot(dx,dz), attenuation=1/(1+(distance/4)**2);
+    if (attenuation < .015) return;
+    const c=this.ctx, now=c.currentTime;
+    const source=c.createBufferSource(), filter=c.createBiquadFilter(), level=c.createGain(), pan=c.createStereoPanner();
+    source.buffer=this.noise.buffer;
+    filter.type=event === 'close' || event === 'land' ? 'lowpass' : 'bandpass';
+    filter.frequency.value=frequency*(.84+Math.random()*.33); filter.Q.value=event === 'hinge' ? 5.1 : 1.1;
+    pan.pan.value=Math.max(-1,Math.min(1,(dx*Math.cos(yaw)-dz*Math.sin(yaw))/Math.max(1,distance)));
+    level.gain.setValueAtTime(.0001,now);
+    level.gain.exponentialRampToValueAtTime(volume*attenuation,now+.012);
+    level.gain.exponentialRampToValueAtTime(.0001,now+duration);
+    source.connect(filter).connect(level).connect(pan).connect(this.master);
+    source.start(now,Math.random()); source.stop(now+duration+.02);
+    source.onended=()=>{ source.disconnect(); filter.disconnect(); level.disconnect(); pan.disconnect(); };
   }
   crash(k) {
     if (!this.ctx || !this.on || k < 2) return;
