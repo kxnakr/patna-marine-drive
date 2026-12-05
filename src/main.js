@@ -9,6 +9,9 @@ import { createEnvPanel } from './env/panel.js';
 import { streetContacts } from './scene-detail.js';
 import { createWeather } from './weather.js';
 import { screenEffects } from './screen-effects.js';
+import { settings, saveSettings, autoQuality } from './settings.js';
+import { createMenu } from './menu.js';
+import { createTouch } from './touch.js';
 import { Traffic } from './traffic.js';
 import { Crowd } from './crowd.js';
 import { LifeFX } from './fx.js';
@@ -34,7 +37,10 @@ const Q = new URLSearchParams(location.search);
 const REAL = Q.get('map') !== 'compact';
 installAtmosphericDepth();
 const canvas = document.getElementById('c');
-const profile = Q.get('q');
+// the preset: named in the URL for this visit, else the saved choice, else one that suits the device
+const profile = Q.get('q') ?? (settings.quality === 'auto' ? autoQuality() : settings.quality);
+const qualityName = ['low', 'balanced', 'ultra'].includes(profile) ? profile : 'high';
+let lookGain = settings.sensitivity, bloomGain = settings.bloom;
 const quality = { high: profile !== 'balanced' && profile !== 'low', low: profile === 'low', ultra: profile === 'ultra' };
 const requestedTraffic = Number(Q.get('traffic') ?? (REAL ? (quality.low ? 44 : 76) : quality.low ? 38 : 62));
 const perLane = Number.isFinite(requestedTraffic) ? Math.max(0, Math.min(144, Math.round(requestedTraffic))) : 58;
@@ -318,7 +324,7 @@ function applyNight() {
   renderer.toneMappingExposure = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.exposure, 1.05, g), .95, n) * (1 + .18 * cloudDim * (1 - n));
   rainTint.copy(rainDay).lerp(rainNight, n).multiplyScalar(1 + lampN * .35 * n);
   // lights bleed further in the dark and through mist
-  if (post) post.bloom = .3 + n * .35 + Math.min(.5, winter * .5 + ENV.haze * .12);
+  if (post) post.bloom = (.3 + n * .35 + Math.min(.5, winter * .5 + ENV.haze * .12)) * bloomGain;
 }
 envCore.updateEnv(1 / 60);
 applyNight();
@@ -345,10 +351,35 @@ const fullmap = createFullMap({ real: REAL, world, scene, hud, getFocus: () => m
   onPause: (p) => sound.pause(p) });
 for (const v of traffic.vehicles) if (Math.hypot(v.x - car.x, v.z - car.z) < 30) traffic.hide(v);
 
+// ---------- settings, pause menu, touch ----------
+function applySettings(s) {
+  motionAmount = reducedMotion ? 0 : THREE.MathUtils.clamp(Number(Q.get('shake') ?? s.shake) || 0, 0, 1);
+  lookGain = s.sensitivity; bloomGain = s.bloom;
+  if (post) { post.setAO(s.ao && aoMode ? aoMode : false); post.lens = s.grain ? 1 : 0; applyNight(); }
+  sound.volume = s.volume;
+  if (started && s.sound !== sound.on) sound.toggle(); else sound.wake();
+}
+const menu = createMenu({ settings, save: saveSettings, apply: applySettings, quality: qualityName,
+  actions: {
+    reset: () => resetCar(), restart: () => location.reload(),
+    reload: () => { const next = new URL(location.href); next.searchParams.delete('q'); location.href = next.href; },
+  },
+  onToggle: (open) => { sound.pause(open); clearInput(); touch.show(!open); if (!open && !touch.state.active) lockPointer(); } });
+const touch = createTouch({
+  press: (code) => { if (code === 'Pause') menu.toggle(); else if (started) once.add(code); },
+  onFirstTouch: () => { const go = document.querySelector('#start .go'); if (go) go.textContent = 'Tap to drive'; },
+});
+// leaving the game (Esc out of mouse look, another window) pauses it
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement && started && !fullmap.open && !envPanel.open && !Q.has('capture')) menu.toggle(true);
+});
+
 // ---------- input ----------
 const keys = new Set();
 const once = new Set();
 addEventListener('keydown', (e) => {
+  if (menu.open) { if (e.code === 'Escape') { e.preventDefault(); menu.toggle(false); } return; }
+  if (e.code === 'Escape' && started && !fullmap.open && !interactions.active && !envPanel.open && !Q.has('capture')) { menu.toggle(true); return; }
   if (e.code === 'Tab') { e.preventDefault(); document.getElementById('help').classList.toggle('hidden'); return; }
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (e.code === 'F3') e.preventDefault();
@@ -363,18 +394,20 @@ const k = (...c) => c.some((x) => keys.has(x)) ? 1 : 0;
 
 const camS = { mode: 0, yaw: 0, uYaw: 0, uPitch: 0.0, idle: 9, zoom: 1, cine: null, pos: new THREE.Vector3(), init: false };
 const reducedMotion = Q.get('motion') === '0' || matchMedia('(prefers-reduced-motion: reduce)').matches;
-const motionAmount = reducedMotion ? 0 : THREE.MathUtils.clamp(Number(Q.get('shake') ?? 1) || 0,0,1);
+let motionAmount = reducedMotion ? 0 : THREE.MathUtils.clamp(Number(Q.get('shake') ?? settings.shake) || 0,0,1);
 const MODES = ['Chase cam', 'Far chase', 'Hood cam', 'Drone (aerial)', 'Cinematic', 'First person'];
-let dragging = false, lx = 0, ly = 0;
-canvas.addEventListener('pointerdown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; if (started && !document.pointerLockElement && !Q.has('capture')) canvas.requestPointerLock?.(); });
-addEventListener('pointerup', () => { dragging = false; });
+let dragging = false, dragId = -1, lx = 0, ly = 0;
+const lockPointer = () => { try { canvas.requestPointerLock?.()?.catch?.(() => {}); } catch { /* the browser asks for a fresh click */ } };
+canvas.addEventListener('pointerdown', (e) => { dragging = true; dragId = e.pointerId; lx = e.clientX; ly = e.clientY; if (e.pointerType === 'mouse' && started && !document.pointerLockElement && !Q.has('capture')) lockPointer(); });
+addEventListener('pointerup', (e) => { if (e.pointerId === dragId) dragging = false; });
+addEventListener('pointercancel', (e) => { if (e.pointerId === dragId) dragging = false; });
 canvas.addEventListener('mousedown', (e) => { if (e.button === 0 && document.pointerLockElement === canvas) once.add('Mouse0'); });
 addEventListener('pointermove', (e) => {
   let dx = 0, dy = 0;
   if (document.pointerLockElement === canvas) { dx = e.movementX; dy = e.movementY; }
-  else if (dragging) { dx = e.clientX - lx; dy = e.clientY - ly; lx = e.clientX; ly = e.clientY; }
+  else if (dragging && e.pointerId === dragId) { dx = e.clientX - lx; dy = e.clientY - ly; lx = e.clientX; ly = e.clientY; }
   else return;
-  camS.uYaw -= dx * 0.0042; camS.uPitch = Math.max(-0.35, Math.min(0.9, camS.uPitch + dy * 0.003)); camS.idle = 0;
+  camS.uYaw -= dx * 0.0042 * lookGain; camS.uPitch = Math.max(-0.35, Math.min(0.9, camS.uPitch + dy * 0.003 * lookGain)); camS.idle = 0;
 });
 addEventListener('wheel', (e) => { camS.zoom = Math.max(0.6, Math.min(2.2, camS.zoom * (e.deltaY > 0 ? 1.08 : 0.93))); }, { passive: true });
 
@@ -692,6 +725,7 @@ function step(dt, draw = true) {
   const cpuStart = inspector.enabled ? performance.now() : 0;
   dt = Math.max(.001,dt);
   if (fullmap.step(once, keys)) return;   // pause map open: the sim waits
+  if (menu.open) return;
   t += dt;
   if (once.has('KeyT')) {
     // shortcut into Custom mode: afternoon -> today's sunset -> night (the sun sweeps there smoothly)
@@ -707,9 +741,9 @@ function step(dt, draw = true) {
   }
   if (once.has('KeyC')) { camS.mode = (camS.mode + 1) % MODES.length; camS.cine = null; camS.init = false; hud.toast(MODES[camS.mode]); }
   if (once.has('KeyY')) hud.toast(weather.cycle());
-  if (once.has('KeyP') && post) hud.toast(post.setAO(post.ao ? false : (quality.ultra ? 'full' : 'half')) ? 'Ambient occlusion on' : 'Ambient occlusion off');
+  if (once.has('KeyP') && post && aoMode) { settings.ao = !post.ao; saveSettings(); hud.toast(post.setAO(settings.ao ? aoMode : false) ? 'Ambient occlusion on' : 'Ambient occlusion off'); }
   if (once.has('F3')) inspector.toggle();
-  if (once.has('KeyN')) hud.toast(sound.toggle() ? 'Sound on' : 'Sound off');
+  if (once.has('KeyN')) { settings.sound = sound.toggle(); saveSettings(); hud.toast(settings.sound ? 'Sound on' : 'Sound off'); }
   if (once.has('KeyR')) resetCar();
   if (once.has('KeyH') && hornCd <= 0) { sound.horn(); crowd.hearHorn(car.x,car.y,car.z,t); hornCd = .45; }
   hornCd -= dt;
@@ -737,6 +771,14 @@ function step(dt, draw = true) {
     if (pad.buttons[2]?.pressed && !inputCache.interactHeld) once.add('KeyF');
     inputCache.interactHeld = pad.buttons[2]?.pressed;
   } else inputCache.interactHeld = false;
+  if (touch.state.active) {
+    const thumb = touch.state;
+    touch.setMode(mode);
+    inputCache.steer ||= -thumb.x; inputCache.up ||= thumb.gas; inputCache.down ||= thumb.brake; inputCache.hand ||= thumb.hand;
+    if (!inputCache.mx && !inputCache.mz) { inputCache.mx = thumb.x; inputCache.mz = -thumb.y; }
+    inputCache.run ||= Math.hypot(thumb.x, thumb.y) > .94;
+    inputCache.crouch ||= mode === 'foot' && thumb.crouch;
+  }
   inputCache.jump = once.has('Space');
   inputCache.guarding = mode === 'foot' && (punchCd > 0 || k('KeyE'));
   if (!started || police?.detained) { inputCache.up = inputCache.down = inputCache.steer = 0; inputCache.hand = false; }
@@ -963,9 +1005,14 @@ function measureRefresh(raw) {
   for (const hz of [240, 165, 144, 120, 100, 90, 75, 72, 60, 50, 48, 30]) { const e = Math.abs(1 / hz - median); if (e < error) { error = e; best = 1 / hz; } }
   refresh = best;
 }
+let padStart = false;
 function frame(now) {
   const raw = Math.max(0, (now - last) / 1000); last = now;
-  if (raw === 0) { requestAnimationFrame(frame); return; }
+  const start = !!navigator.getGamepads?.()[0]?.buttons[9]?.pressed;
+  if (start && !padStart && started && !fullmap.open) menu.toggle();
+  padStart = start;
+  // paused: the last frame stays on screen and nothing is simulated or drawn
+  if (raw === 0 || menu.open) { requestAnimationFrame(frame); return; }
   // A display faster than the machine can feed at full detail is driven at half its rate, evenly.
   if (halfRate && (frameIndex++ & 1)) { last -= raw * 1000; requestAnimationFrame(frame); return; }
   const dt = Math.min(.055, raw);
@@ -1006,9 +1053,12 @@ function begin() {
   if (started && startEl.classList.contains('hidden')) return;
   started = true; startEl.classList.add('hidden');
   document.getElementById('hud').classList.remove('hidden');
-  if (!Q.has('capture') && !Q.has('autostart')) hud.toast('W/S drive · F get out · C camera · M map · Tab controls', 4);
+  // this runs inside the click or key press that starts the drive, which is when a browser lets audio begin
+  if (settings.sound && !sound.on && !Q.has('capture')) sound.toggle();
+  if (!Q.has('capture') && !Q.has('autostart')) hud.toast(touch.state.active ? 'Left thumb steers · drag to look around' : 'W/S drive · F get out · C camera · M map · Esc menu', 4);
 }
 startEl.addEventListener('click', begin);
+applySettings(settings);
 addEventListener('keydown', (e) => { if (!started && (e.code === 'Enter' || e.code === 'Space')) { begin(); keys.clear(); once.clear(); } });
 if (Q.has('autostart') || Q.has('capture')) begin();
 

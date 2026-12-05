@@ -47,7 +47,7 @@ export class Sound {
     if (!this.ctx) return;
     clearTimeout(this.sleepTimer); this.sleepTimer = 0;
     const audible = this.on && !this.paused && !document.hidden;
-    const g = audible ? 0.5 : 0;
+    const g = audible ? 0.625 * (this.volume ?? 0.8) : 0;
     this.master.gain.setTargetAtTime(g, this.ctx.currentTime, audible ? 0.1 : 0.05);
     if (audible) this.ctx.resume();
     else this.sleepTimer = setTimeout(() => { this.sleepTimer = 0; if (!(this.on && !this.paused && !document.hidden)) this.ctx.suspend(); }, 350);

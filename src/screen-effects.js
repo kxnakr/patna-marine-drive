@@ -304,6 +304,8 @@ export function screenEffects(renderer, compact, force, options = {}) {
   draw.uniforms = uniforms; draw.bright = bright;
   Object.defineProperty(draw, 'ao', { get: () => aoMode });
   Object.defineProperty(draw, 'bloom', { get: () => uniforms.bloom.value, set: (value) => { uniforms.bloom.value = value; } });
+  // vignette and grain on the finished picture (0 off, 1 on)
+  Object.defineProperty(draw, 'lens', { get: () => finish.grade.value, set: (value) => { finish.grade.value = value; } });
   Object.defineProperty(draw, 'threshold', { get: () => bright.threshold.value, set: (value) => { bright.threshold.value = value; } });
   return draw;
 }
