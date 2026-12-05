@@ -595,8 +595,8 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     const arm = new THREE.BoxGeometry(0.07, 0.07, 2.0); arm.translate(0, 8.95, 0.95);
     const head = new THREE.BoxGeometry(0.3, 0.12, 0.62); head.translate(0, 8.88, 1.9);
     const metal = new THREE.MeshStandardMaterial({ color: 0x8b9096, roughness: 0.55, metalness: 0.6 });
-    const headMat = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffe3b0, emissiveIntensity: 0 });
-    onNight((n) => { headMat.emissiveIntensity = 0.2 + n * 3; });
+    const headMat = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xfff0dc, emissiveIntensity: 0 });
+    onNight((n) => { headMat.emissiveIntensity = 0.2 + n * 15; });
     const mp = new THREE.InstancedMesh(mergeGeo([pole, arm]), metal, lamps.length), mh = new THREE.InstancedMesh(head, headMat, lamps.length), o = new THREE.Object3D();
     lamps.forEach((l, i) => { o.position.set(l.x, l.y, l.z); o.rotation.set(0, Math.atan2(l.nx, l.nz), 0); o.updateMatrix(); mp.setMatrixAt(i, o.matrix); mh.setMatrixAt(i, o.matrix); lampPos.push([l.x + l.nx * 1.9, l.y + 8.8, l.z + l.nz * 1.9, 1]); });
     mp.castShadow = true;

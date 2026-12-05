@@ -3,6 +3,7 @@
 //   addOBB, near, grid, obbs, circles, parked, lampPos, stallSpots, deckAt, heightAt, groundAt,
 //   setNight, setLight, update, treeFocus, updateScenery
 // plus real-map extras: bounds, offRoad, zoneAt, spawn, resetPose, drawMinimap, lanePaths, osm.
+import { WET_MASK } from '../screen-effects.js';
 import * as THREE from 'three';
 import { A, pbrTop } from '../assets.js';
 import { Avatar } from '../people.js';
@@ -82,10 +83,10 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   facadePatch(bldMat, 'far', { ground: GROUND, storey: 3.2, plinth: 0, low: !!quality.low });   // rx-houses: plaster scan + weathering on the far LOD
   onNight((n) => { bldMat.emissiveIntensity = n * 0.85; }); waveMaterial(bldMat);   // env-life: windows light up one by one
   // [rx-road] wetness is handled inside asphaltLook (roadPatina no longer applied to the Ganga Path)
-  const streetMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), A.tex.asphalt, 5, { k: 0.75, nor: 0.4, rough: 0.8 });
+  const streetMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), A.tex.asphalt, 5, { k: 0.75, nor: 0.4, rough: 0.8, last: WET_MASK });
   const ghatMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.concrete, 2, { k: 0.5, nor: 0.5 });
-  const headMat = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffe3b0, emissiveIntensity: 0 });
-  onNight((n) => { headMat.emissiveIntensity = 0.2 + n * 3; }); waveMaterial(headMat);   // env-life: lamp-by-lamp switch-on
+  const headMat = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xfff0dc, emissiveIntensity: 0 });
+  onNight((n) => { headMat.emissiveIntensity = 0.2 + n * 15; }); waveMaterial(headMat);   // env-life: lamp-by-lamp switch-on
 
   // ---------- road ----------
   const riverSites = ghatSites(osm.poi.ghats, eb);   // [real-river] ghats on the river side
@@ -194,13 +195,13 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const L = buildLamps(lamps, headMat);
   L.meshes.forEach(add); W.lampPos.push(...L.lampPos);
   { // warm light pools on the carriageways under each lamp head (additive decals, night only)
-    const g = new THREE.PlaneGeometry(13, 17); g.rotateX(-Math.PI / 2);
-    const m = new THREE.MeshBasicMaterial({ map: TX.glowTexture(), color: 0xffc98a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const g = new THREE.PlaneGeometry(14, 40); g.rotateX(-Math.PI / 2);
+    const m = TX.lightPool(TX.glowTexture(), 0xffe6c8, 12, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     const heads = lamps.flatMap((l) => (l.double ? [1, -1] : [1]).map((s) => [l.x + l.nx * 2.6 * s, l.deckY, l.z + l.nz * 2.6 * s, l.yaw]));
     const im = new THREE.InstancedMesh(g, m, heads.length), o = new THREE.Object3D();
     heads.forEach(([x, y, z, yaw], i) => { o.position.set(x, y + 0.06, z); o.rotation.set(0, yaw, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
     im.frustumCulled = false; im.renderOrder = 2; add(im);
-    onNight((n) => { m.opacity = n * 0.5; im.visible = n > 0.03; }); waveMaterial(m);
+    onNight((n) => { m.opacity = n; im.visible = n > 0.03; }); waveMaterial(m);
   }
   stats.lamps = lamps.length;
 

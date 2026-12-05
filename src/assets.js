@@ -636,7 +636,7 @@ export function variantFor(type, r) { const l = VARIANTS[type]; return l[(r * l.
 // Project a PBR texture set onto a material in world XZ (top-down), multiplying the existing colour.
 // Works for any mostly-horizontal surface without needing UVs at the right scale.
 // k: how strongly the detail colour replaces the base (0 keep base, 1 detail only).
-export function pbrTop(mat, set, scale, { k = 0.6, nor = 1, rough = 1, tint = 1, wall = false, asphalt = false } = {}) {
+export function pbrTop(mat, set, scale, { k = 0.6, nor = 1, rough = 1, tint = 1, wall = false, asphalt = false, last = '' } = {}) {
   const u = { uPD: { value: set.map }, uPN: { value: set.nor }, uPR: { value: set.rough }, uPS: { value: 1 / scale }, uPK: { value: k }, uPNs: { value: nor }, uPRs: { value: rough }, uPT: { value: tint } };
   const prev = mat.onBeforeCompile;
   mat.onBeforeCompile = (sh, r) => {
@@ -665,8 +665,9 @@ export function pbrTop(mat, set, scale, { k = 0.6, nor = 1, rough = 1, tint = 1,
           vec3 wn = normalize(vec3(tn.x * uPNs, 1.0, -tn.y * uPNs));
           vec3 vn = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
           normal = normalize(normal + (vn - normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz))); }`);
+    if (last) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n' + last);
   };
   const key = mat.customProgramCacheKey?.() || '';
-  mat.customProgramCacheKey = () => key + '|pbrTop' + (wall ? 'W' : asphalt ? 'road' : '');
+  mat.customProgramCacheKey = () => key + '|pbrTop' + (wall ? 'W' : asphalt ? 'road' : '') + (last ? '|' + last : '');
   return mat;
 }

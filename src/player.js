@@ -491,13 +491,13 @@ export class PlayerVehicle {
       }
     }
     const on = this.driven ? 1 : 0;
-    const head = this.synth ? night * 1.6 * on : 0.28 + on * (0.4 + night * 1.2);
+    const head = this.synth ? night * 9 * on : 0.28 + on * (0.4 + night * 9);
     if (this.synth) this.headMat.color.setRGB(head, head * .95, head * .82);
-    else this.headMat.emissiveIntensity = night * on * 1.7;
-    const tl = this.synth ? night * 1.0 * on + (this.braking ? 1.2 : 0) : (0.16 + (0.18 + night * 0.8) * on) + (this.braking ? 1.6 : 0);
+    else this.headMat.emissiveIntensity = night * on * 9;
+    const tl = this.synth ? night * 3 * on + (this.braking ? 1.2 + night * 3.5 : 0) : (0.16 + (0.18 + night * 2.8) * on) + (this.braking ? 1.6 + night * 3.5 : 0);
     if (this.synth) this.tailMat.color.setRGB(tl, tl * .08, tl * .04);
-    else this.tailMat.emissiveIntensity = night * on * .55 + (this.braking ? 1.65 : .018);
-    if (this.centerStopMat) this.centerStopMat.emissiveIntensity = this.braking ? 2.1 : 0;
+    else this.tailMat.emissiveIntensity = night * on * 2.6 + (this.braking ? 1.65 + night * 3.5 : .018);
+    if (this.centerStopMat) this.centerStopMat.emissiveIntensity = this.braking ? 2.1 + night * 4 : 0;
     const lamp = this.headlight;
     if (lamp && this.driven) {
       lamp.owner = this;

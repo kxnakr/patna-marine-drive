@@ -159,6 +159,14 @@ export function glowTexture() {
   g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
   return tex(c, { repeat: false, srgb: false });
 }
+// A pool of lamplight on the ground. It multiplies what is already drawn there instead of adding a
+// flat colour, so lit asphalt keeps its grain and the lane paint comes up bright, as under a real lamp.
+// `gain` is how many times brighter the middle of the pool gets; fade it with material.opacity.
+export function lightPool(map, hex, gain, extra = {}) {
+  return new THREE.MeshBasicMaterial({ map, color: new THREE.Color(hex).multiplyScalar(gain), transparent: true, premultipliedAlpha: true,
+    blending: THREE.CustomBlending, blendSrc: THREE.DstColorFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    depthWrite: false, fog: false, toneMapped: false, opacity: 0, ...extra });
+}
 export function dotTexture() {
   const [c, g] = cv(64, 64);
   const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);

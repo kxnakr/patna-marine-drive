@@ -11,6 +11,7 @@ import { box, cyl, paint, merge, rng } from '../geo.js';
 import { Tiles, Streamer } from './batch.js';
 import { EMB, CW_OUT, PARAPET } from './data.js';
 import { waveMaterial } from '../env/city-life.js';
+import { lightPool } from '../tex.js';
 
 export const PU0 = PARAPET + 0.15;      // promenade inner edge (the kerb's outer edge)
 export const PW = 6.6;                   // width of the walk
@@ -289,7 +290,7 @@ export function buildPromenade(scene, W, quality = {}) {
   ]);
   const glowG = new THREE.SphereGeometry(0.13, 10, 8).scale(1, 1.25, 1).translate(0.66, 3.92, 0);
   const glowMat = new THREE.MeshStandardMaterial({ color: 0xfff1d0, emissive: 0xffd9a0, emissiveIntensity: 0.15, roughness: 0.3 });
-  W.nightSet.push((n) => { glowMat.emissiveIntensity = 0.15 + n * 2.6; }); waveMaterial(glowMat);   // env-life
+  W.nightSet.push((n) => { glowMat.emissiveIntensity = 0.15 + n * 9; }); waveMaterial(glowMat);   // env-life
   const iron = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.5 });
   instanceRow(W, scene, lampBody, iron, lamps, 520, true);
   instanceRow(W, scene, glowG, glowMat, lamps, 520);
@@ -324,10 +325,10 @@ export function buildPromenade(scene, W, quality = {}) {
     const x = c.getContext('2d'), gr = x.createRadialGradient(64, 64, 0, 64, 64, 64);
     gr.addColorStop(0, 'rgba(255,214,160,1)'); gr.addColorStop(0.45, 'rgba(255,190,120,.35)'); gr.addColorStop(1, 'rgba(255,170,90,0)');
     x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
-    const m = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const m = lightPool(new THREE.CanvasTexture(c), 0xffffff, 7, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     const spots = lamps.map((l) => ({ x: l.x + Math.cos(l.yaw) * 1.2, y: PY + 0.01, z: l.z - Math.sin(l.yaw) * 1.2, yaw: 0 }));
     const im = instanceRow(W, scene, g, m, spots, 420); im.renderOrder = 2; im.receiveShadow = false;
-    W.nightSet.push((n) => { m.opacity = n * 0.55; im.material.visible = n > 0.03; }); waveMaterial(m);
+    W.nightSet.push((n) => { m.opacity = n; im.material.visible = n > 0.03; }); waveMaterial(m);
   }
 
   installQueries(W, F, stairs);

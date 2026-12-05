@@ -8,6 +8,7 @@
 //  - medianLook: dusty brown median earth with patchy, sun-dried grass.
 //  - paverLook: granite pavers with dirt in the joints, rocked slabs and stains (promenade).
 // All of it is shader work on the existing batched meshes: no extra draw calls except the road studs.
+import { WET_MASK } from '../screen-effects.js';
 import * as THREE from 'three';
 import { A } from '../assets.js';
 
@@ -45,7 +46,7 @@ const VERT_BODY = `rxUV = uv; rxWN = normalize(mat3(modelMatrix) * objectNormal)
   rxPW = (modelMatrix * vec4(transformed, 1.0)).xyz;
   #endif`;
 
-function inject(mat, key, { uniforms, decl = '', color = '', rough = '', normal = '', ao = '', emissive = '' }) {
+function inject(mat, key, { uniforms, decl = '', color = '', rough = '', normal = '', ao = '', emissive = '', last = '' }) {
   const prev = mat.onBeforeCompile;
   mat.onBeforeCompile = (sh, r) => {
     prev?.call(mat, sh, r);
@@ -61,6 +62,7 @@ function inject(mat, key, { uniforms, decl = '', color = '', rough = '', normal 
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + normal)
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n' + ao);
     if (emissive) f = f.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + emissive);
+    if (last) f = f.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n' + last);
     sh.fragmentShader = f;
   };
   const k0 = mat.customProgramCacheKey?.() || '';
@@ -88,6 +90,7 @@ export function asphaltLook(opts = {}) {
   mat.userData.junctions = junctions; mat.userData.drift = u.rxDrift.value;   // drift = (x, z, radius, strength)
   const M = mode === 'gp' ? 1 : mode === 'deck' ? 2 : 0;
   inject(mat, 'asphalt' + M + (low ? 'L' : ''), {
+    last: WET_MASK,
     uniforms: u,
     decl: `uniform sampler2D rxAD, rxAN, rxAR, rxMD, rxMN, rxSD; uniform float rxWet; uniform vec4 rxJ[24]; uniform vec4 rxDrift;
       #define RX_MODE ${M}

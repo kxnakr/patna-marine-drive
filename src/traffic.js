@@ -904,8 +904,9 @@ export class Traffic {
         for (const mesh of group.parts) mesh.setMatrixAt(slot, carTransform);
         for (const mesh of group.paint) mesh.setColorAt(slot, v.pcol);
         for (const mesh of group.wheels) mesh.geometry.attributes.wspin.setXY(slot, v.wrot || 0, v.steer || 0);
-        const tail = (group.synth ? night * 0.75 : 0.38 + night * 0.65) + (v.braking ? 1.15 : 0);
-        const head = group.synth ? night * 1.2 : 0.60 + night * 1.3;
+        // lamps are brighter than white at night so they glow through the bloom
+        const tail = (group.synth ? night * 3 : 0.38 + night * 2.9) + (v.braking ? 1.15 + night * 3.5 : 0);
+        const head = group.synth ? night * 9 : 0.60 + night * 9;
         const h = v.parked ? 0.08 : head, t = v.parked ? 0.11 : tail;
         group.head?.setColorAt(slot, col.setRGB(h, h * 0.95, h * 0.86));
         group.tail?.setColorAt(slot, col.setRGB(t, t * 0.07, t * 0.035));

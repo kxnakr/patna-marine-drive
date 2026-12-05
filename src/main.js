@@ -51,9 +51,11 @@ function startupFailed(error) {
   }
   throw error;
 }
+// with post-processing the scene is multisampled in its own target, so the canvas itself is not
+const usePost = Q.get('fx') !== '0' && (!quality.low || Q.get('fx') === '1');
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: Q.has('capture') });
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: !usePost, powerPreference: 'high-performance', preserveDrawingBuffer: Q.has('capture') });
 } catch (error) {
   startupFailed(error);
 }
@@ -63,7 +65,14 @@ function pixelLimit() {
   return Math.min(devicePixelRatio, quality.ultra || quality.high ? 2 : quality.low ? 1 : 1.5,
     Math.sqrt(pixels / (innerWidth * innerHeight)));
 }
+// renderScale is the pixel ratio the world is drawn at. With post-processing the canvas stays at the
+// limit and only the scene target shrinks; without it the canvas itself is resized.
 let renderScale = pixelLimit();
+function applyRenderScale(resized) {
+  const cap = pixelLimit();
+  if (!post) renderer.setPixelRatio(renderScale);
+  else { if (resized) renderer.setPixelRatio(cap); post.setScale(renderScale / cap); }
+}
 renderer.setPixelRatio(renderScale);
 renderer.setSize(innerWidth, innerHeight, false);
 // rx-light: AgX keeps highlights neutral (no ACES orange/saturation push); exposure is set per time of day
@@ -74,7 +83,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(56, innerWidth / innerHeight, 0.38, 6200);
-addEventListener('resize', () => { renderScale = pixelLimit(); renderer.setPixelRatio(renderScale); renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+addEventListener('resize', () => { renderScale = pixelLimit(); applyRenderScale(true); renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ---------- sky, env, lights ----------
 const mapSource = REAL ? import('./realmap/index.js').then(async module => ({
@@ -108,8 +117,7 @@ const weather = createWeather(scene,quality);
 // rx-light: the grade runs on every preset except low; GTAO is half-res on high, full on ultra,
 // off on balanced/low. ?ao=0|1 overrides, P toggles it in game.
 const aoMode = Q.get('ao') === '0' ? false : Q.get('ao') === '1' ? 'half' : quality.ultra ? 'full' : quality.high ? 'half' : false;
-const post = Q.get('fx') !== '0' && (!quality.low || Q.get('fx') === '1')
-  ? screenEffects(renderer,!REAL,quality.ultra || Q.get('fx') === '1',{ ao: aoMode }) : null;
+const post = usePost ? screenEffects(renderer,!REAL,quality.ultra || Q.get('fx') === '1',{ ao: aoMode, samples: quality.high ? 4 : 2 }) : null;
 if (!REAL) buildDiara(scene, world);
 // real lights borrowed from the nearest street lamps (fixed count, so no shader recompiles)
 const LAMP_N = quality.ultra ? 5 : quality.low ? 1 : quality.high ? 3 : 2, lampLights = [];
@@ -299,6 +307,8 @@ function applyNight() {
   scene.environmentIntensity = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.env, .8, g), .62, n) * (1 + cloudDim * .35 * (1 - n)) * (1 - storm * .25);
   renderer.toneMappingExposure = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.exposure, 1.05, g), .95, n) * (1 + .18 * cloudDim * (1 - n));
   rainTint.copy(rainDay).lerp(rainNight, n).multiplyScalar(1 + lampN * .35 * n);
+  // lights bleed further in the dark and through mist
+  if (post) post.bloom = .3 + n * .35 + Math.min(.5, winter * .5 + ENV.haze * .12);
 }
 envCore.updateEnv(1 / 60);
 applyNight();
@@ -970,7 +980,7 @@ function frame(now) {
         healthyWindows = 0;
       }
       if (Math.abs(next - renderScale) > .035) {
-        renderScale = next; renderer.setPixelRatio(renderScale); lastChange = now;
+        renderScale = next; applyRenderScale(false); lastChange = now;
       }
       sampleStart = now; sampleCount = lateFrames = 0;
     }

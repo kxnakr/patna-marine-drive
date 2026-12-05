@@ -1,129 +1,243 @@
 import * as THREE from 'three';
 import { GTAOPass } from '../lib/addons/GTAOPass.js';
 
-// One HDR render of the world, then:
-//   1. GTAO (three r170 GTAOPass, depth-reconstructed normals, no second scene pass) at half res,
-//      applied to the linear HDR colour BEFORE tone mapping, faded out with distance;
-//   2. a screen-space wet-road reflection when it rains;
-//   3. a phone-camera grade: slight warm white balance, gentle saturation, tone mapping
-//      (renderer.toneMapping), a mild contrast curve, a faint vignette and fine grain. No bloom.
-// options.ao: false = no AO (cheap), 'half' (default high) or 'full' (ultra).
-export function screenEffects(renderer, compact, force, options = {}) {
-  const target = new THREE.WebGLRenderTarget(1,1,{
-    type:THREE.HalfFloatType, depthTexture:new THREE.DepthTexture(1,1,THREE.UnsignedIntType),
-    samples:force?4:2, stencilBuffer:false,
-  });
-  target.depthTexture.minFilter=target.depthTexture.magFilter=THREE.NearestFilter;
-  let aoMode = options.ao ?? 'half';
-  let gtao = null, gtaoCamera = null;
-  const white = new THREE.DataTexture(new Uint8Array([255,255,255,255]),1,1); white.needsUpdate = true;
-  const uniforms = {
-    source:{value:target.texture}, depth:{value:target.depthTexture}, aoMap:{value:white},
-    pixel:{value:new THREE.Vector2()}, projection:{value:new THREE.Matrix4()},
-    inverseProjection:{value:new THREE.Matrix4()}, inverseView:{value:new THREE.Matrix4()},
-    wet:{value:0}, aoStrength:{value:0}, compact:{value:compact?1:0}, time:{value:0},
-    grade:{value:1},
-  };
-  const material=new THREE.ShaderMaterial({
-    uniforms, depthTest:false, depthWrite:false,
-    vertexShader:`
-      varying vec2 screenUV;
-      void main(){screenUV=uv;gl_Position=vec4(position.xy,0.,1.);}
-    `,
-    fragmentShader:`
-      varying vec2 screenUV;
-      uniform sampler2D source,depth,aoMap;
-      uniform vec2 pixel;
-      uniform mat4 projection,inverseProjection,inverseView;
-      uniform float wet,aoStrength,compact,time,grade;
+// The frame after the world is drawn. One multisampled HDR render of the scene, then:
+//   1. ambient occlusion (three's GTAOPass at half resolution, joined back with a depth-aware filter);
+//   2. bloom: the bright part of the image blurred down a chain of half-size targets and added back,
+//      so lamps, headlights and the low sun glow instead of ending at a hard edge;
+//   3. wet-road reflections, only on surfaces that asked for them (see WET_MASK);
+//   4. camera grade, tone mapping and conversion to display colour;
+//   5. FXAA, lens falloff and fine grain, drawn to the screen at the canvas' own resolution.
+// The scene itself may be drawn smaller than the canvas (draw.setScale) when frames run late; step 5
+// scales it back up, so the canvas never changes size.
+//
+// options.ao: false, 'half' or 'full'. options.samples: MSAA samples of the scene target.
 
-      vec3 viewAt(vec2 uv,float d){
-        vec4 p=inverseProjection*vec4(uv*2.-1.,d*2.-1.,1.);
-        return p.xyz/p.w;
-      }
-      // For this perspective camera, clip x/y do not contribute to the
-      // view-space depth. The ray only needs a scalar depth at each sample.
-      float viewDepth(float depthValue){
-        float z=depthValue*2.-1.;
-        return (inverseProjection[2][2]*z+inverseProjection[3][2])/
-               (inverseProjection[2][3]*z+inverseProjection[3][3]);
-      }
-      vec3 reflectionRay(vec3 p,vec3 normal,out float amount){
-        vec3 ray=reflect(normalize(p),normal);
-        float stepSize=.24+length(p)*.012;
-        vec3 r=p+normal*.105;
-        float prior=.0;
-        amount=0.;
-        for (int i=0;i<17;i++){
-          r+=ray*stepSize; stepSize*=1.15;
-          if(r.z>-.10) break;
-          vec4 clip=projection*vec4(r,1.);
-          vec2 uv=clip.xy/clip.w*.5+.5;
-          if(any(lessThan(uv,vec2(.01)))||any(greaterThan(uv,vec2(.99)))) break;
-          float depthHere=texture2D(depth,uv).r;
-          float offset=r.z-viewDepth(depthHere);
-          if(i>0 && offset<0. && prior>=0. && offset>-(stepSize*1.2+.12)){
-            vec2 border=smoothstep(vec2(.014),vec2(.13),min(uv,1.-uv));
-            amount=border.x*border.y*(1.-float(i)*.045);
-            vec2 blur=pixel*2.3;
-            return (texture2D(source,uv).rgb*2.+texture2D(source,uv+blur).rgb+texture2D(source,uv-blur).rgb)*.25;
-          }
-          prior=offset;
-        }
-        return vec3(0.);
-      }
-      float hash(vec2 p){ p=fract(p*vec2(443.897,441.423)); p+=dot(p,p.yx+19.19); return fract((p.x+p.y)*p.x); }
-      void main(){
-        vec2 uv=screenUV;
-        vec3 color=texture2D(source,uv).rgb;
-        float d=texture2D(depth,uv).r;
-        if(d<.999995){
-          vec3 p=viewAt(uv,d);
-          float dist=-p.z;
-          if(aoStrength>0.){
-            // GTAO is ambient-only in spirit: keep it subtle and let it fade into the haze.
-            float ao=texture2D(aoMap,uv).r;
-            float fade=1.-smoothstep(60.,180.,dist);
-            color*=mix(1.,ao,aoStrength*fade);
-          }
-          if(wet>.06 && dist<76.){
-            vec3 px=dFdx(p), py=dFdy(p);
-            vec3 n=normalize(cross(px,py)+vec3(0.,0.,1e-10));
-            if(dot(n,p)>0.) n=-n;
-            float stable=1.-smoothstep(.08,.48,length(px)+length(py));
-            float up=dot(n,vec3(inverseView[0][1],inverseView[1][1],inverseView[2][1]));
-            bool road=true;
-            if(compact>.5){
-              vec2 wp=(inverseView*vec4(p,1.)).xy;
-              road=abs(wp.y)<.09 && abs(wp.x)>1.5 && abs(wp.x)<12.55;
-            }
-            if(road && up>.90 && stable>.22){
-              float confidence;
-              vec3 glossy=reflectionRay(p,n,confidence);
-              float f=pow(1.-max(0.,dot(n,normalize(-p))),2.);
-              color=mix(color,glossy,confidence*wet*(.05+.24*f)*stable);
-            }
-          }
-        }
-        // camera white balance: a touch warm, and slightly less saturated than the renderer
-        float luma=dot(color,vec3(.2126,.7152,.0722));
-        color=mix(color,mix(vec3(luma),color,.92)*vec3(1.025,1.,.965),grade);
-        gl_FragColor=vec4(color,1.);
-        #include <tonemapping_fragment>
-        // gentle phone-style S-curve on the display-referred image
-        vec3 t=clamp(gl_FragColor.rgb,0.,1.);
-        gl_FragColor.rgb=mix(gl_FragColor.rgb,t*t*(3.-2.*t),.16*grade);
-        #include <colorspace_fragment>
-        // faint lens falloff and sensor grain (display space, no glow anywhere)
-        vec2 q=uv-.5;
-        gl_FragColor.rgb*=1.-grade*.16*smoothstep(.25,.95,dot(q,q)*2.1);
-        gl_FragColor.rgb+=grade*(hash(gl_FragCoord.xy+fract(time)*vec2(97.,57.))-.5)*.014;
-      }`,
+// A road material marks itself as reflective when wet by ending its fragment shader with this line.
+// Alpha is otherwise 1 everywhere, blended decals on top pull the mark back towards 1 and additive
+// light pools leave it alone, so the mark survives exactly where bare asphalt shows.
+export const WET_MASK = 'gl_FragColor.a = 2.0;';
+
+const VERTEX = 'varying vec2 screenUV; void main(){ screenUV = uv; gl_Position = vec4(position.xy, 0., 1.); }';
+const BLOOM_LEVELS = 6;
+
+export function screenEffects(renderer, compact, force, options = {}) {
+  const target = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(1, 1, THREE.UnsignedIntType),
+    samples: options.samples ?? 4, stencilBuffer: false,
   });
-  const composite=new THREE.Scene(), view=new THREE.Camera();
-  const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),material);
-  quad.frustumCulled=false; composite.add(quad);
-  const size=new THREE.Vector2();
+  target.depthTexture.minFilter = target.depthTexture.magFilter = THREE.NearestFilter;
+  const display = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false });
+  const glow = Array.from({ length: BLOOM_LEVELS }, () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, stencilBuffer: false }));
+  let aoMode = options.ao ?? 'half', scale = 1;
+  let gtao = null, gtaoCamera = null;
+  const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); white.needsUpdate = true;
+  const pass = (fragmentShader, uniforms, extra = {}) => new THREE.ShaderMaterial({ uniforms, vertexShader: VERTEX, fragmentShader, depthTest: false, depthWrite: false, toneMapped: false, ...extra });
+
+  // ---------------------------------------------------------------- bloom
+  const bright = { source: { value: target.texture }, pixel: { value: new THREE.Vector2() }, exposure: { value: 1 }, threshold: { value: 1 } };
+  const brightPass = pass(`
+    varying vec2 screenUV; uniform sampler2D source; uniform vec2 pixel; uniform float exposure, threshold;
+    void main(){
+      // four bilinear taps cover 4x4 texels; weighting by brightness keeps one sparkling pixel from flashing
+      vec3 sum = vec3(0.); float weight = 0.;
+      for (int i = 0; i < 4; i++) {
+        vec2 o = vec2(i == 0 || i == 2 ? -1. : 1., i < 2 ? -1. : 1.);
+        vec3 c = clamp(texture2D(source, screenUV + o * pixel).rgb, 0., 96.) * exposure;
+        float w = 1. / (1. + max(c.r, max(c.g, c.b)));
+        sum += c * w; weight += w;
+      }
+      vec3 c = sum / weight;
+      float peak = max(c.r, max(c.g, c.b)), knee = threshold * .5;
+      float soft = clamp(peak - threshold + knee, 0., 2. * knee); soft = soft * soft / (4. * knee + 1e-4);
+      gl_FragColor = vec4(c * max(soft, peak - threshold) / max(peak, 1e-4), 1.);
+    }`, bright);
+  const shrink = { source: { value: null }, pixel: { value: new THREE.Vector2() } };
+  const shrinkPass = pass(`
+    varying vec2 screenUV; uniform sampler2D source; uniform vec2 pixel;
+    void main(){
+      vec3 c = texture2D(source, screenUV).rgb * 4.;
+      c += texture2D(source, screenUV + pixel).rgb + texture2D(source, screenUV - pixel).rgb;
+      c += texture2D(source, screenUV + vec2(pixel.x, -pixel.y)).rgb + texture2D(source, screenUV - vec2(pixel.x, -pixel.y)).rgb;
+      gl_FragColor = vec4(c / 8., 1.);
+    }`, shrink);
+  const grow = { source: { value: null }, pixel: { value: new THREE.Vector2() } };
+  const growPass = pass(`
+    varying vec2 screenUV; uniform sampler2D source; uniform vec2 pixel;
+    void main(){
+      vec2 h = pixel * .5;
+      vec3 c = texture2D(source, screenUV + vec2(-h.x * 2., 0.)).rgb + texture2D(source, screenUV + vec2(h.x * 2., 0.)).rgb
+        + texture2D(source, screenUV + vec2(0., h.y * 2.)).rgb + texture2D(source, screenUV + vec2(0., -h.y * 2.)).rgb;
+      c += 2. * (texture2D(source, screenUV + vec2(-h.x, h.y)).rgb + texture2D(source, screenUV + vec2(h.x, h.y)).rgb
+        + texture2D(source, screenUV + vec2(h.x, -h.y)).rgb + texture2D(source, screenUV + vec2(-h.x, -h.y)).rgb);
+      gl_FragColor = vec4(c / 12., 1.);
+    }`, grow, { transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendEquation: THREE.AddEquation });
+
+  // ---------------------------------------------------------------- lighting, grade, tone map
+  const uniforms = {
+    source: { value: target.texture }, depth: { value: target.depthTexture }, aoMap: { value: white }, glow: { value: glow[0].texture },
+    pixel: { value: new THREE.Vector2() }, aoPixel: { value: new THREE.Vector2(1, 1) }, projection: { value: new THREE.Matrix4() },
+    inverseProjection: { value: new THREE.Matrix4() }, inverseView: { value: new THREE.Matrix4() },
+    wet: { value: 0 }, aoStrength: { value: 0 }, exposure: { value: 1 }, bloom: { value: .4 }, grade: { value: 1 },
+  };
+  const material = pass(`
+    varying vec2 screenUV;
+    uniform sampler2D source, depth, aoMap, glow;
+    uniform vec2 pixel, aoPixel;
+    uniform mat4 projection, inverseProjection, inverseView;
+    uniform float wet, aoStrength, exposure, bloom, grade;
+
+    vec3 viewAt(vec2 uv, float d){
+      vec4 p = inverseProjection * vec4(uv * 2. - 1., d * 2. - 1., 1.);
+      return p.xyz / p.w;
+    }
+    // For this perspective camera, clip x/y do not contribute to the
+    // view-space depth. The ray only needs a scalar depth at each sample.
+    float viewDepth(float depthValue){
+      float z = depthValue * 2. - 1.;
+      return (inverseProjection[2][2] * z + inverseProjection[3][2]) /
+             (inverseProjection[2][3] * z + inverseProjection[3][3]);
+    }
+    float hash(vec2 p){ p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
+    float noise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+      return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + vec2(1., 1.)), f.x), f.y);
+    }
+    // Occlusion was computed at a lower resolution: take the four nearest samples and trust the ones
+    // at the same depth, so a car's shade does not leak onto the road seen past its edge.
+    float occlusion(vec2 uv, float dist){
+      vec2 at = uv / aoPixel - .5, cell = floor(at), f = at - cell;
+      float sum = 0., weight = 0.;
+      for (int i = 0; i < 4; i++) {
+        vec2 o = vec2(i == 1 || i == 3 ? 1. : 0., i > 1 ? 1. : 0.);
+        vec2 q = (cell + o + .5) * aoPixel;
+        float w = (o.x > .5 ? f.x : 1. - f.x) * (o.y > .5 ? f.y : 1. - f.y);
+        w = (w + .02) / (.03 * dist + abs(-viewDepth(texture2D(depth, q).r) - dist));
+        sum += texture2D(aoMap, q).r * w; weight += w;
+      }
+      return sum / weight;
+    }
+    vec3 reflectionRay(vec3 p, vec3 normal, float jitter, out float amount){
+      vec3 ray = reflect(normalize(p), normal);
+      float stepSize = .2 + length(p) * .014;
+      vec3 r = p + normal * .1 + ray * stepSize * jitter, before = r;
+      float prior = 0.;
+      amount = 0.;
+      for (int i = 0; i < 20; i++) {
+        before = r; r += ray * stepSize; stepSize *= 1.16;
+        if (r.z > -.10) break;
+        vec4 clip = projection * vec4(r, 1.);
+        vec2 uv = clip.xy / clip.w * .5 + .5;
+        if (any(lessThan(uv, vec2(.004))) || any(greaterThan(uv, vec2(.996)))) break;
+        float offset = r.z - viewDepth(texture2D(depth, uv).r);
+        if (i > 0 && offset < 0. && prior >= 0. && offset > -(stepSize * 1.5 + .2)) {
+          // close in on the surface between the last two steps, so the reflection is not a ladder of blocks
+          vec3 a = before, b = r;
+          for (int k = 0; k < 5; k++) {
+            vec3 m = (a + b) * .5;
+            vec4 mc = projection * vec4(m, 1.);
+            if (m.z - viewDepth(texture2D(depth, mc.xy / mc.w * .5 + .5).r) < 0.) b = m; else a = m;
+          }
+          clip = projection * vec4(b, 1.); uv = clip.xy / clip.w * .5 + .5;
+          vec2 border = smoothstep(vec2(.004), vec2(.10), min(uv, 1. - uv));
+          amount = border.x * border.y * (1. - float(i) / 26.);
+          // wet asphalt smears what it mirrors along the line of sight
+          vec2 smear = vec2(0., pixel.y * (2. + float(i) * .9));
+          return (texture2D(source, uv).rgb * 2. + texture2D(source, uv + smear).rgb + texture2D(source, uv - smear).rgb
+            + texture2D(source, uv + smear * 2.2).rgb * .5 + texture2D(source, uv - smear * 2.2).rgb * .5) / 5.;
+        }
+        prior = offset;
+      }
+      return vec3(0.);
+    }
+    vec3 agxContrast(vec3 x){
+      vec3 x2 = x * x, x4 = x2 * x2;
+      return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + .4298 * x2 + .1191 * x - .00232;
+    }
+    // AgX, as three.js applies it when it draws straight to the screen
+    vec3 toneMap(vec3 color){
+      const mat3 toRec2020 = mat3(vec3(.6274, .0691, .0164), vec3(.3293, .9195, .0880), vec3(.0433, .0113, .8956));
+      const mat3 fromRec2020 = mat3(vec3(1.6605, -.1246, -.0182), vec3(-.5876, 1.1329, -.1006), vec3(-.0728, -.0083, 1.1187));
+      const mat3 inset = mat3(vec3(.856627153315983, .137318972929847, .11189821299995), vec3(.0951212405381588, .761241990602591, .0767994186031903), vec3(.0482516061458583, .101439036467562, .811302368396859));
+      const mat3 outset = mat3(vec3(1.1271005818144368, -.1413297634984383, -.14132976349843826), vec3(-.11060664309660323, 1.157823702216272, -.11060664309660294), vec3(-.016493938717834573, -.016493938717834257, 1.2519364065950405));
+      color = inset * (toRec2020 * (color * exposure));
+      color = clamp((log2(max(color, 1e-10)) + 12.47393) / 16.5, 0., 1.);
+      color = outset * agxContrast(color);
+      return clamp(fromRec2020 * pow(max(vec3(0.), color), vec3(2.2)), 0., 1.);
+    }
+    void main(){
+      vec2 uv = screenUV;
+      vec4 scene = texture2D(source, uv);
+      vec3 color = scene.rgb;
+      float d = texture2D(depth, uv).r;
+      if (d < .999995) {
+        vec3 p = viewAt(uv, d);
+        float dist = -p.z;
+        if (aoStrength > 0.) {
+          float fade = 1. - smoothstep(60., 180., dist);
+          if (fade > 0.) color *= mix(1., occlusion(uv, dist), aoStrength * fade);
+        }
+        float mask = clamp(scene.a - 1., 0., 1.) * wet;
+        if (mask > .03 && dist < 110.) {
+          vec3 px = dFdx(p), py = dFdy(p);
+          vec3 n = normalize(cross(px, py) + vec3(0., 0., 1e-10));
+          if (dot(n, p) > 0.) n = -n;
+          float stable = 1. - smoothstep(.12, .7, (length(px) + length(py)) / max(1., dist * .06));
+          // the film of water is not flat: wobble the mirror with the same pattern every frame
+          vec3 world = (inverseView * vec4(p, 1.)).xyz;
+          vec2 wobble = vec2(noise(world.xz * 2.3), noise(world.zx * 2.3 + 7.)) - .5;
+          vec3 right = normalize(vec3(inverseView[0][0], inverseView[1][0], inverseView[2][0]));
+          vec3 tilted = normalize(n + (right * wobble.x + cross(n, right) * wobble.y) * .05);
+          float confidence;
+          vec3 glossy = reflectionRay(p, tilted, hash(gl_FragCoord.xy), confidence);
+          float f = pow(1. - max(0., dot(n, normalize(-p))), 3.);
+          float film = .55 + .45 * noise(world.xz * .23);
+          color = mix(color, glossy, confidence * mask * (.05 + .62 * f) * film * stable * (1. - smoothstep(70., 110., dist)));
+        }
+      }
+      color += texture2D(glow, uv).rgb * (bloom / ${BLOOM_LEVELS}.) / exposure;
+      // camera white balance: a touch warm, and slightly less saturated than the renderer
+      float luma = dot(color, vec3(.2126, .7152, .0722));
+      color = mix(color, mix(vec3(luma), color, .92) * vec3(1.025, 1., .965), grade);
+      color = toneMap(color);
+      // gentle phone-style S-curve on the display-referred image
+      color = mix(color, color * color * (3. - 2. * color), .16 * grade);
+      color = mix(color * 12.92, 1.055 * pow(color, vec3(1. / 2.4)) - .055, step(vec3(.0031308), color));
+      gl_FragColor = vec4(color, dot(color, vec3(.299, .587, .114)));
+    }`, uniforms);
+
+  // ---------------------------------------------------------------- to the screen
+  const finish = { source: { value: display.texture }, pixel: { value: new THREE.Vector2() }, time: { value: 0 }, grade: { value: 1 } };
+  const finishPass = pass(`
+    varying vec2 screenUV; uniform sampler2D source; uniform vec2 pixel; uniform float time, grade;
+    float hash(vec2 p){ p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
+    void main(){
+      // FXAA: find the local edge from the luminance kept in alpha and blend along it
+      vec4 middle = texture2D(source, screenUV);
+      float nw = texture2D(source, screenUV + vec2(-1., -1.) * pixel).a, ne = texture2D(source, screenUV + vec2(1., -1.) * pixel).a;
+      float sw = texture2D(source, screenUV + vec2(-1., 1.) * pixel).a, se = texture2D(source, screenUV + vec2(1., 1.) * pixel).a;
+      float low = min(middle.a, min(min(nw, ne), min(sw, se))), high = max(middle.a, max(max(nw, ne), max(sw, se)));
+      vec3 color = middle.rgb;
+      if (high - low > max(.035, high * .11)) {
+        vec2 dir = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+        float reduce = max((nw + ne + sw + se) * .03125, .0078125);
+        dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.), vec2(8.)) * pixel;
+        vec4 a = .5 * (texture2D(source, screenUV + dir * (1. / 3. - .5)) + texture2D(source, screenUV + dir * (2. / 3. - .5)));
+        vec4 b = a * .5 + .25 * (texture2D(source, screenUV - dir * .5) + texture2D(source, screenUV + dir * .5));
+        color = b.a < low || b.a > high ? a.rgb : b.rgb;
+      }
+      // faint lens falloff and sensor grain; the grain also hides banding in the sky
+      vec2 q = screenUV - .5;
+      color *= 1. - grade * .16 * smoothstep(.25, .95, dot(q, q) * 2.1);
+      color += (.004 + grade * .010) * (hash(gl_FragCoord.xy + fract(time) * vec2(97., 57.)) - .5);
+      gl_FragColor = vec4(color, 1.);
+    }`, finish);
+
+  const composite = new THREE.Scene(), view = new THREE.Camera();
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  quad.frustumCulled = false; composite.add(quad);
+  const size = new THREE.Vector2();
+  const run = (passMaterial, output) => { quad.material = passMaterial; renderer.setRenderTarget(output); renderer.render(composite, view); };
 
   function ensureAO(camera, w, h) {
     if (!aoMode) return null;
@@ -143,29 +257,53 @@ export function screenEffects(renderer, compact, force, options = {}) {
     return gtao;
   }
 
-  const draw = (scene,camera,wet,budget) => {
+  const draw = (scene, camera, wet, budget) => {
     renderer.getDrawingBufferSize(size);
-    if (size.x!==target.width || size.y!==target.height) target.setSize(size.x,size.y);
-    uniforms.pixel.value.set(1/size.x,1/size.y);
+    const w = Math.max(2, Math.round(size.x * scale)), h = Math.max(2, Math.round(size.y * scale));
+    if (w !== target.width || h !== target.height) {
+      target.setSize(w, h); display.setSize(w, h);
+      for (let i = 0, gw = w, gh = h; i < BLOOM_LEVELS; i++) { gw = Math.max(1, gw >> 1); gh = Math.max(1, gh >> 1); glow[i].setSize(gw, gh); }
+    }
+    uniforms.pixel.value.set(1 / w, 1 / h);
     uniforms.projection.value.copy(camera.projectionMatrix);
     uniforms.inverseProjection.value.copy(camera.projectionMatrixInverse);
     uniforms.inverseView.value.copy(camera.matrixWorld);
-    uniforms.wet.value=budget > 1 && !force ? 0 : wet;
-    uniforms.time.value=performance.now()*.001;
-    const previous=renderer.getRenderTarget();
+    uniforms.wet.value = budget > 1 && !force ? 0 : wet;
+    uniforms.exposure.value = bright.exposure.value = renderer.toneMappingExposure;
+    finish.time.value = performance.now() * .001;
+    const previous = renderer.getRenderTarget(), cleared = renderer.autoClear;
     renderer.setRenderTarget(target);
-    renderer.render(scene,camera);
-    renderer.shadowMap.needsUpdate=false;
+    renderer.render(scene, camera);
+    renderer.shadowMap.needsUpdate = false;
     // Under sustained frame drops the AO goes first; the grade stays so the look is stable.
-    const ao = (force || budget === 0) ? ensureAO(camera, size.x, size.y) : null;
+    const ao = (force || budget === 0) ? ensureAO(camera, w, h) : null;
     if (ao) {
       ao.render(renderer, null, target);
       uniforms.aoMap.value = ao.gtaoMap; uniforms.aoStrength.value = .85;
+      uniforms.aoPixel.value.set(1 / ao.width, 1 / ao.height);
     } else uniforms.aoStrength.value = 0;
-    renderer.setRenderTarget(previous);
-    renderer.render(composite,view);
+    renderer.autoClear = false;
+    bright.pixel.value.set(1 / w, 1 / h);
+    run(brightPass, glow[0]);
+    for (let i = 1; i < BLOOM_LEVELS; i++) {
+      shrink.source.value = glow[i - 1].texture; shrink.pixel.value.set(1 / glow[i - 1].width, 1 / glow[i - 1].height);
+      run(shrinkPass, glow[i]);
+    }
+    for (let i = BLOOM_LEVELS - 1; i > 0; i--) {
+      grow.source.value = glow[i].texture; grow.pixel.value.set(1 / glow[i].width, 1 / glow[i].height);
+      run(growPass, glow[i - 1]);
+    }
+    run(material, display);
+    finish.pixel.value.set(1 / w, 1 / h);
+    run(finishPass, previous);
+    renderer.autoClear = cleared;
   };
   draw.setAO = (mode) => { aoMode = mode; return aoMode; };
+  // fraction of the canvas resolution the world is drawn at (the last step scales it back up)
+  draw.setScale = (value) => { scale = Math.max(.3, Math.min(1, value)); };
+  draw.uniforms = uniforms; draw.bright = bright;
   Object.defineProperty(draw, 'ao', { get: () => aoMode });
+  Object.defineProperty(draw, 'bloom', { get: () => uniforms.bloom.value, set: (value) => { uniforms.bloom.value = value; } });
+  Object.defineProperty(draw, 'threshold', { get: () => bright.threshold.value, set: (value) => { bright.threshold.value = value; } });
   return draw;
 }
