@@ -87,7 +87,26 @@ async function reference(page, name, [x, z]) {
   }
 }
 
-if (only.includes('junction') || only.includes('drive')) {
+// --at=x,z[,height,tilt,heading][;x,z,...]  ad-hoc aerial views, for looking at one place while fixing it
+const at = process.argv.find((arg) => arg.startsWith('--at='));
+if (at) {
+  const { page } = await load('time=' + (process.argv.find((arg) => arg.startsWith('--time='))?.slice(7) || 'day'));
+  await page.evaluate(() => window.__hud(false));
+  let index = 0;
+  for (const view of at.slice(5).split(';')) {
+    const [x, z, h = 95, tilt = 58, heading = 0] = view.split(',').map(Number);
+    await page.evaluate(([x, z, h, tilt, heading]) => window.__aerial(x, z, h, tilt, heading), [x, z, h, tilt, heading]);
+    await shot(page, `at-${index++}`);
+  }
+  await page.close();
+  if (args.includes('--ref')) {
+    const tiles = await context.newPage(); index = 0;
+    for (const view of at.slice(5).split(';')) { const [x, z] = view.split(',').map(Number); await reference(tiles, `at-${index++}`, [x, z]); }
+    await tiles.close();
+  }
+}
+
+if (!at && (only.includes('junction') || only.includes('drive'))) {
   const day = await load('time=day');
   const { page } = day;
   Object.assign(metrics, { loadMs: day.loadMs, downloadMB: +(day.net.bytes / 1e6).toFixed(1), requests: day.net.requests,

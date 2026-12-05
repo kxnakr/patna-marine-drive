@@ -157,7 +157,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   };
   // ---------------------------------------------------------------- decks
   const raw = chains(osm.bridges);
-  const decks = [];
+  const decks = [], carriagewayNodes = new Set();
   const eb = cws[0];
   const ebS = (x, z) => { const r = index.query(x, z, 60, 0, {}); return r ? eb.s[r.i] : null; };
   for (const ch of raw) {
@@ -178,7 +178,14 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     for (const [x, z] of p) if (overGP(x, z, 0)) { crossS = ebS(x, z); break; }
     if (ch.layer >= 2 && len > 1200 && crossS !== null) kind = crossS < 4000 ? 'jp' : 'gs';
     else if (/atal|AIIMS–Digha/i.test(ch.name)) kind = 'atal';
-    const d = { p, kind, name: ch.name, layer: ch.layer, lanes: ch.lanes, oneway: ch.oneway, open, members: ch.members, ids:ch.ids, nodes:ch.nodes, ends:ch.ends, grade:ch.grade, br: 1, ow: ch.oneway ? 1 : 0, id: 'osm-bridge-' + ch.members.join('-') };
+    // OSM also maps stretches of the Ganga Path's own viaduct as bridge ways. Those are the carriageway,
+    // which is already built: they are not decks, and whatever joins them joins the carriageway.
+    // A way that leaves the carriageway and returns to it without straying far is a slip road beside it.
+    let onMain = 0, beside = 0;
+    for (const [x, z] of p) { if (overGP(x, z, 0)) onMain++; if (index.query(x, z, 34, -1, gpq)) beside++; }
+    if (kind === 'fly' && ch.layer < 2 && onMain > p.length * 0.8) { for (const node of ch.nodes) carriagewayNodes.add(node); continue; }
+    const slip = kind === 'fly' && ch.layer < 2 && beside === p.length && ch.grade[0] === 'main' && ch.grade[1] === 'main';
+    const d = { slip, p, kind, name: ch.name, layer: ch.layer, lanes: ch.lanes, oneway: ch.oneway, open, members: ch.members, ids:ch.ids, nodes:ch.nodes, ends:ch.ends, grade:ch.grade, br: 1, ow: ch.oneway ? 1 : 0, id: 'osm-bridge-' + ch.members.join('-') };
     d.hwV = Math.max(1, ch.lanes) * 1.75 + (ch.oneway ? 1.0 : 1.5);
     decks.push(d);
   }
@@ -210,6 +217,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   };
   for (const d of decks) {
     const n = d.p.length, y = new Float64Array(n), G = d.kind === 'jp' || d.kind === 'gs' ? 0.04 : 0.06;
+    if (d.slip) { d.y = Float64Array.from(d.p, ([x, z]) => mainHeight(x, z)); continue; }
     for (let i = 0; i < n; i++) {
       const [x, z] = d.p[i];
       let t = d.kind === 'jp' ? JP_H : d.kind === 'gs' ? GS_H : tAt(x, z) + (d.layer >= 2 ? 9 : FLY);
@@ -241,6 +249,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     byNode.get(node).push(d);
   }
   const bridgeHeight=(x,z,node)=>{
+    if(carriagewayNodes.has(node))return mainHeight(x,z);
     let best=5,y=null;
     for(const d of byNode.get(node)||[]){
       const q=deckNearest(d,x,z);
@@ -283,6 +292,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     if ((s < 5 && d.endConnected[0] && !embankmentEnds.has(d.ends[0]))
       || (d.len - s < 5 && d.endConnected[1] && !embankmentEnds.has(d.ends[1]))) return true;
     const q=pointAt(d,s), x=q.x-q.tz*side*d.hwV,z=q.z+q.tx*side*d.hwV;
+    if (d.slip && overGP(x, z, 0)) return true;
     return linkIndex.levelAt(x,z,q.y,-.1,d,.55,l=>sharesRoadNode(l,d));
   };
   function sweep(d) {
@@ -295,7 +305,8 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       const e = hw - BAR;
       // [rx-road] uv = (lateral m, s m), colour = (half width / 16, two-way, lanes / 8): edge lines, the double yellow
       // centre line and lane dashes are drawn (worn) by asphaltLook instead of as separate quads
-      D.quad(at(a, -e, 0.03), at(a, e, 0.03), at(b, e, 0.03), at(b, -e, 0.03), UP, [[-e, a.s], [e, a.s], [e, b.s], [-e, b.s]], new THREE.Color(e / 16, two ? 1 : 0, lanesN / 8));
+      // a slip road shares the carriageway's surface where the two overlap
+      if (!(d.slip && overGP(mx, mz, -1.5))) D.quad(at(a, -e, 0.03), at(a, e, 0.03), at(b, e, 0.03), at(b, -e, 0.03), UP, [[-e, a.s], [e, a.s], [e, b.s], [-e, b.s]], new THREE.Color(e / 16, two ? 1 : 0, lanesN / 8));
       // New Jersey barriers
       for (const sg of [-1, 1]) {
         if (barGap(d, sm, sg)) { C.quad(at(a, sg * hw, 0), at(b, sg * hw, 0), at(b, sg * hw, -0.62), at(a, sg * hw, -0.62), latN(a, sg), null, cSlab); continue; }

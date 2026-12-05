@@ -64,5 +64,7 @@ export function adoptTraffic(traffic, world) {
   };
 
   for (const v of traffic.vehicles) if (!v.parked) traffic.tryRespawn(v, null, []);
+  // the carriageway lanes keep their traffic within sight of the player; side routes stay spread out
+  traffic.bubble = { lanes: nMain, reach: 1500, away: 330, near: 330, s: [] };
   traffic.routeStats = routes.map((r, i) => ({ name: r.name, km: +(r.len / 1000).toFixed(2), vehicles: traffic.vehicles.filter((v) => v.lane === nMain + i).length }));
 }

@@ -36,7 +36,7 @@ installAtmosphericDepth();
 const canvas = document.getElementById('c');
 const profile = Q.get('q');
 const quality = { high: profile !== 'balanced' && profile !== 'low', low: profile === 'low', ultra: profile === 'ultra' };
-const requestedTraffic = Number(Q.get('traffic') ?? (REAL ? (quality.low ? 70 : 120) : quality.low ? 38 : 62));
+const requestedTraffic = Number(Q.get('traffic') ?? (REAL ? (quality.low ? 44 : 76) : quality.low ? 38 : 62));
 const perLane = Number.isFinite(requestedTraffic) ? Math.max(0, Math.min(144, Math.round(requestedTraffic))) : 58;
 function startupFailed(error) {
   const loading = document.getElementById('loading');

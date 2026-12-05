@@ -638,6 +638,8 @@ export class Traffic {
   update(dt, obstacles, focus) {
     this.age += dt;
     const V = this.vehicles, n = V.length;
+    const bubble = focus && this.bubble;
+    if (bubble) this.followBubble(bubble, focus, obstacles);
     // Time of day: sunset is rush hour on Marine Drive, afternoons are steady, late night thins right out.
     // env-life: when the living city drives traffic (this.env), density follows ENV.trafficLevel (rush hours x weather)
     const E = this.env, nt = this.night;
@@ -665,7 +667,9 @@ export class Traffic {
         if (v.respawn <= 0) this.tryRespawn(v, focus, obstacles);
         continue;
       }
-      const far = !focus || Math.hypot(v.x - focus.x, v.z - focus.z) > 60;
+      const fromFocus = focus ? Math.hypot(v.x - focus.x, v.z - focus.z) : 1e9, far = fromFocus > 60;
+      // left the busy stretch around the player: come back in at its other end
+      if (bubble && v.lane < bubble.lanes && fromFocus > bubble.reach && !this.inView(v)) { this.hide(v); v.respawn = R() * .5; continue; }
       if (v.rank > this.dens + 0.02 && R() < dt && far && !this.inView(v)) { this.hide(v); this.stats.dormant++; continue; }
       const oldS = v.s, oldLane = v.lane, oldLat = v.lat, oldOff = v.latOff;
       const oldX = v.x, oldZ = v.z, oldYaw = v.yaw, oldPitch = v.pitch, oldSpeed = v.speed;
@@ -789,23 +793,52 @@ export class Traffic {
   // Respawn out of sight. Most join the tail of an existing bunch so the road keeps busy and empty stretches.
   tryRespawn(v, focus, obstacles) {
     const path = this.paths[v.lane], list = this.byLane?.[v.lane] || [];
+    const bubble = focus && this.bubble && v.lane < this.bubble.lanes ? this.bubble : null;
     for (let tries = 0; tries < 32; tries++) {
       if (tries === 0 && !focus) { /* keep the constructor's platoon spot */ }
-      else if (list.length && R() < 0.65) {
+      else if (list.length && R() < 0.65 && !bubble?.dress) {
         const b = list[(R() * list.length) | 0];
         v.s = path.wrap(b.s - (b.dims.L + v.dims.L) / 2 - 3 - R() * 9);
+      } else if (bubble) {
+        // upstream more often than not, so most new arrivals are heading for the player
+        const d = bubble.near + R() * (bubble.reach - bubble.near - 60);
+        v.s = path.wrap(bubble.s[v.lane] + (R() < 0.64 ? -d : d));
       } else v.s = path.open && R() < 0.5 ? R() * Math.min(path.len, 300) : R() * path.len;
       v.lat = 0; v.filt = 0; v.filtT = 0; v.pull = 0; v.stopT = 0;
       this.place(v);
-      if (focus && Math.hypot(v.x - focus.x, v.z - focus.z) < 320) continue;
+      const away = focus ? Math.hypot(v.x - focus.x, v.z - focus.z) : 0;
+      if (focus && away < (bubble ? bubble.near : 320)) continue;
+      if (bubble && away > bubble.reach - 40) continue;
       v.yaw = v.pyaw;
-      if (focus && tries < 28 && this.inView(v)) continue;
+      // never where it can be seen arriving, unless the whole stretch is being dressed at once
+      if (focus && !(bubble && bubble.dress) && (bubble || tries < 28) && this.inView(v)) continue;
       if (!this.roomAt(v, obstacles, 2.5)) continue;
       v.speed = v.des * 0.7; v.active = true; v.stuck = 0; v.ghost = 0; v.plan = null; v.sig = 0;
       this.reindex(v);
       return;
     }
     v.respawn = 2;
+  }
+
+  // The mapped road is far longer than anyone can see, so its traffic keeps to a stretch around the
+  // player (this.bubble = { lanes, reach, near, s: [] }). When the player arrives somewhere new (the
+  // start, a respawn, fast travel) the stretch is dressed in one go; after that vehicles only ever
+  // join out of sight.
+  followBubble(bubble, focus, obstacles) {
+    const jumped = !bubble.at || Math.hypot(focus.x - bubble.at.x, focus.z - bubble.at.z) > 250;
+    (bubble.at ||= { x: 0, z: 0 }).x = focus.x; bubble.at.z = focus.z;
+    for (let lane = 0; lane < bubble.lanes; lane++) {
+      const path = this.paths[lane];
+      bubble.s[lane] = path.nearest(focus.x, focus.z, jumped ? path.len / 2 : bubble.s[lane], jumped ? path.n : 40);
+    }
+    if (!jumped) return;
+    bubble.dress = true; bubble.near = 45;
+    for (const v of this.vehicles) {
+      if (v.parked || v.lane >= bubble.lanes || v.rank > this.dens) continue;
+      if (v.active) this.hide(v);
+      this.tryRespawn(v, focus, obstacles);
+    }
+    bubble.dress = false; bubble.near = bubble.away;
   }
 
   selectDetails(candidates) {
