@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { Tiles } from './batch.js';
 import { EMB, CW_IN, CW_OUT, PARAPET } from './data.js';
-import { promenadeAt, PY } from './promenade.js';   // real-life: riverside promenade instead of the parapet
+import { promenadeAt, PY } from './promenade.js';
+import { shrubLook } from './road-look.js';   // [rx-road]   // real-life: riverside promenade instead of the parapet
 
 const MEDIAN_MAX = 14;      // wider gaps get a kerb strip on each side and open ground between
 const UP = [0, 1, 0];
@@ -13,7 +14,7 @@ export function buildRoad(cws, mats, tileSize = 500, opts = {}) {
   const T = new Tiles(tileSize);
   const lamps = [];
   const cConc = new THREE.Color(0xb9b4aa), cConcDark = new THREE.Color(0x8d8a84), cDeck = new THREE.Color(0x9e9a92);
-  const cKerbY = new THREE.Color(0xd8c070), cGrass = new THREE.Color(0x9aa078);
+  const cKerbY = new THREE.Color(0xb9b4aa), cGrass = new THREE.Color(0x9aa078);   // [rx-road] kerb paint is in the shader
   const P = (c, i, off, y) => [c.x[i] + c.nx[i] * off, y, c.z[i] + c.nz[i] * off];
   for (const c of cws) {
     for (let i = 0; i + 1 < c.n; i++) {
@@ -31,8 +32,12 @@ export function buildRoad(cws, mats, tileSize = 500, opts = {}) {
         const med = T.get(mx, mz, 'median');
         if (c.gap[i] <= MEDIAN_MAX) {
           // raised median up to the halfway line (the other carriageway draws the other half)
-          med.quad(P(c, i, CW_IN, 0.22), P(c, i, -g0, 0.22), P(c, j, -g1, 0.22), P(c, j, CW_IN, 0.22), UP, null, cGrass);
-          T.get(mx, mz, 'conc').quad(P(c, i, CW_IN, 0), P(c, j, CW_IN, 0), P(c, j, CW_IN, 0.24), P(c, i, CW_IN, 0.24), out, null, cKerbY);
+          // [rx-road] earth 2 cm below a painted black-and-yellow kerb (face + 18 cm top), uv.x = 2 → stripes, uv.y = s
+          const my = c.dir > 0 ? 0.22 : 0.217;   // [rx-road] the two halves meet at the middle: no z-fighting
+          med.quad(P(c, i, CW_IN - 0.18, my), P(c, i, -g0 - 0.2, my), P(c, j, -g1 - 0.2, my), P(c, j, CW_IN - 0.18, my), UP, null, cGrass);   // overlap the other half
+          const kuv = [[2, c.s[i]], [2, c.s[j]], [2, c.s[j]], [2, c.s[i]]], K = T.get(mx, mz, 'conc');
+          K.quad(P(c, i, CW_IN, 0), P(c, j, CW_IN, 0), P(c, j, CW_IN, 0.24), P(c, i, CW_IN, 0.24), out, kuv, cKerbY);
+          K.quad(P(c, i, CW_IN, 0.24), P(c, j, CW_IN, 0.24), P(c, j, CW_IN - 0.18, 0.24), P(c, i, CW_IN - 0.18, 0.24), UP, kuv, cKerbY);
         } else {
           // separated carriageways: inner parapet, then open air (viaduct) or an embankment slope
           const a = CW_IN;
@@ -124,12 +129,19 @@ function parapet(T, c, i, j, side) {
   const cConc = new THREE.Color(0xb9b4aa), cDark = new THREE.Color(0x8d8a84), bot = bridge ? -1.0 : -0.4;
   const a = side > 0 ? CW_OUT : CW_IN, b = side > 0 ? PARAPET + 0.15 : CW_IN - 0.5, s = side;
   if (side > 0 && promenadeAt(c, i)) {   // real-life: low kerb up to the promenade paving (src/realmap/promenade.js)
-    con.quad(P(i, a, 0), P(j, a, 0), P(j, a, PY), P(i, a, PY), inn, null, cConc);
+    // [rx-road] black-and-white painted kerb face (uv.x = 3, uv.y = s)
+    con.quad(P(i, a, 0), P(j, a, 0), P(j, a, PY), P(i, a, PY), inn, [[3, c.s[i]], [3, c.s[j]], [3, c.s[j]], [3, c.s[i]]], cConc);
     con.quad(P(i, a, PY), P(j, a, PY), P(j, b, PY), P(i, b, PY), UP, null, cDark);
     return;
   }
-  con.quad(P(i, a, 0), P(j, a, 0), P(j, a + 0.12 * s, h), P(i, a + 0.12 * s, h), inn, null, cConc);
-  con.quad(P(i, a + 0.12 * s, h), P(j, a + 0.12 * s, h), P(j, b, h), P(i, b, h), UP, null, cConc);
+  // [rx-road] New Jersey profile on the traffic side: 7.5 cm upstand, 55° lower slope to 33 cm, steep face to the top.
+  // uv = (1, height above the road) so the shader can darken the grimy base.
+  const prof = [[0, 0], [0, 0.075], [0.17, 0.33], [0.23, h]];
+  for (let k = 0; k + 1 < prof.length; k++) {
+    const [u0, v0] = prof[k], [u1, v1] = prof[k + 1];
+    con.quad(P(i, a + u0 * s, v0), P(j, a + u0 * s, v0), P(j, a + u1 * s, v1), P(i, a + u1 * s, v1), [inn[0], (u1 - u0) * 1.5, inn[2]], [[1, v0], [1, v0], [1, v1], [1, v1]], cConc);
+  }
+  con.quad(P(i, a + 0.23 * s, h), P(j, a + 0.23 * s, h), P(j, b, h), P(i, b, h), UP, null, cConc);
   con.quad(P(i, b, h), P(j, b, h), P(j, b, bot), P(i, b, bot), out, null, cDark);
 }
 
@@ -188,7 +200,7 @@ export function buildMedianShrubs(cws, R = Math.random, quality = {}) {
     const g = new THREE.IcosahedronGeometry(r, 1), p = g.attributes.position;
     const nm = g.attributes.normal;
     for (let k = 0; k < p.count; k++) {
-      const vx = p.getX(k), vy = p.getY(k), vz = p.getZ(k), n = 1 + 0.16 * Math.sin(vx * 9.1 + seed) * Math.cos(vz * 8.3 + vy * 7.7);
+      const vx = p.getX(k), vy = p.getY(k), vz = p.getZ(k), n = 1 + 0.16 * Math.sin(vx * 9.1 + seed) * Math.cos(vz * 8.3 + vy * 7.7) + 0.09 * Math.sin(vx * 23 + vz * 19 + seed * 3) * Math.cos(vy * 21 - vz * 7);
       p.setXYZ(k, vx * n + x, Math.max(-r * 0.35, vy) * n * 0.8 + y, vz * n + z);
       const L = Math.hypot(vx, vy * 1.2 + r * 0.3, vz) || 1; nm.setXYZ(k, vx / L, (vy * 1.2 + r * 0.3) / L, vz / L);   // soft, sky-facing normals
     }
@@ -197,7 +209,7 @@ export function buildMedianShrubs(cws, R = Math.random, quality = {}) {
   const parts = [blob(0.5, 0, 0.42, 0, 1), blob(0.42, 0.42, 0.34, 0.12, 2), blob(0.4, -0.36, 0.32, -0.16, 3)];
   const geo = mergeAll(parts);
   geo.translate(0, 0.22, 0);
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+  const mat = shrubLook();   // [rx-road] leaf-cluster shader
   // chunks of ~200 along the road so each is frustum-culled on its own
   const meshes = [], o = new THREE.Object3D(), col = new THREE.Color(), CH = 200;
   const greens = [0x4b5532, 0x535c36, 0x46512f, 0x5c613c, 0x4f5a36], bloom = [0x8a4a62, 0x94546a, 0x7e4a5e];
@@ -214,4 +226,25 @@ export function buildMedianShrubs(cws, R = Math.random, quality = {}) {
     meshes.push(im);
   }
   return { meshes, count: pts.length };
+}
+
+// [rx-road] road studs (cat's eyes) every 9 m, in the gaps of the dashes: amber on the yellow median edge line,
+// red on the left (outer) edge line, white on the lane line. Returns [{ x, y, z, yaw, col, s, ci }].
+export function roadStudPoints(cws, skip = () => false) {
+  const pts = [];
+  cws.forEach((c, ci) => {
+    let i = 0;
+    for (let s = 6; s < c.len - 4; s += 9) {
+      while (i < c.n - 2 && c.s[i + 1] < s) i++;
+      const t = (s - c.s[i]) / (c.s[i + 1] - c.s[i] || 1);
+      const x = c.x[i] + (c.x[i + 1] - c.x[i]) * t, z = c.z[i] + (c.z[i + 1] - c.z[i]) * t;
+      if (skip(c, i)) continue;
+      const yaw = Math.atan2(c.tx[i], c.tz[i]);
+      for (const [a, col] of [[0.27, 0xffb000], [3.9, 0xf4f4ee], [7.68, 0xe01810]]) {
+        const u = CW_IN + a;
+        pts.push({ x: x + c.nx[i] * u, y: 0.02, z: z + c.nz[i] * u, yaw, col, s, ci });
+      }
+    }
+  });
+  return pts;
 }

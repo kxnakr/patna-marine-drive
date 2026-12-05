@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { rng } from './geo.js';
+import { FONT_DEVA, FONT_HWY, weatherSign } from './realmap/highway-signs.js';   // [rx-road]
 
 const rnd = Math.random;
 function cv(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; }
@@ -219,7 +220,9 @@ export function waterNormal() {
 }
 
 // Text board. Returns a texture.
-export function signTexture(lines, { w = 512, h = 128, bg = '#0b4f9c', fg = '#ffffff', border = '#ffffff', font = 'bold 56px "Helvetica Neue", Arial, sans-serif', sub = null } = {}) {
+export function signTexture(lines, { w = 512, h = 128, bg = '#0b4f9c', fg = '#ffffff', border = '#ffffff', font = 'bold 56px "Helvetica Neue", Arial, sans-serif', sub = null, hwy = false } = {}) {
+  // [rx-road] hwy: road-sign typefaces (Noto Sans Devanagari / Overpass) and dust + weathering
+  if (hwy) { const f0 = font, map = (f) => f.replace(/"Kohinoor Devanagari"/, FONT_DEVA).replace(/\bArial\b/, FONT_HWY); font = typeof f0 === 'function' ? (i) => map(f0(i)) : map(f0); }
   const [c, g] = cv(w, h);
   g.fillStyle = bg; g.fillRect(0, 0, w, h);
   if (border) { g.strokeStyle = border; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16); }
@@ -229,6 +232,7 @@ export function signTexture(lines, { w = 512, h = 128, bg = '#0b4f9c', fg = '#ff
     g.font = (typeof font === 'function') ? font(i) : font;
     g.fillText(ln, w / 2, h * (i + 0.5) / n + (sub ? 0 : 0));
   });
+  if (hwy) weatherSign(g, w, h);   // [rx-road]
   const t = tex(c, { repeat: false }); return t;
 }
 

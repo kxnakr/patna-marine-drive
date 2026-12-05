@@ -36,5 +36,5 @@ const info = await page.evaluate(() => { const g = window.__game; if (!g) return
 if (process.env.END) await page.evaluate(process.env.END);
 await page.screenshot({ path: `${OUT}/${name}.png` });
 console.log(JSON.stringify({ info, msPerStep: ms.toFixed(1) }));
-console.log(errs.slice(0, 15).join('\n'));
+console.log(errs.filter((e)=>!e.includes("useProgram")).slice(0, 15).join('\n'));
 await browser.close();

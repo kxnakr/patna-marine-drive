@@ -3,7 +3,8 @@ import { box, cyl, merge, paint } from './geo.js';
 import { tex } from './tex.js';
 import * as C from './config.js';
 
-const DEV = '"Kohinoor Devanagari", "Noto Sans Devanagari", "Devanagari Sangam MN", sans-serif';
+import { FONT_DEVA, FONT_HWY, weatherSign } from './realmap/highway-signs.js';   // [rx-road] OFL highway fonts + weathering
+const DEV = FONT_DEVA;
 const PLACES = {
   path: ['जे. पी. गंगा पथ','J.P. Ganga Path'],
   digha: ['दीघा गोलंबर','Digha Golambar'],
@@ -48,7 +49,7 @@ function boardTexture(rows, bg, title) {
     const x=title?w*.5:left?147:62;
     g.font=`700 ${title?91:65}px ${DEV}`;
     g.fillText(hi,x,mid-span*.205,title?920:755);
-    g.font=`600 ${title?75:57}px "Helvetica Neue",Arial,sans-serif`;
+    g.font=`700 ${title?75:57}px ${FONT_HWY}`;
     g.fillText(en,x,mid+span*.212,title?920:755);
     if(turn) arrow(g,left?81:w-85,mid,{left:-Math.PI/2,right:Math.PI/2,up:0,exit:-Math.PI/4}[turn],102);
     if(i>0){
@@ -59,6 +60,7 @@ function boardTexture(rows, bg, title) {
   for(const x of [25,w-25]) for(const y of [23,h-23]){
     g.beginPath();g.arc(x,y,3.4,0,2*Math.PI);g.fill();
   }
+  weatherSign(g,w,h);   // [rx-road]
   const texture=tex(c,{repeat:false,aniso:8});return texture;
 }
 

@@ -6,6 +6,7 @@
 // used by life.js, a sceneryRow streamer (same semantics as world.js) and the walk-height queries.
 import * as THREE from 'three';
 import { A, pbrTop } from '../assets.js';
+import { paverLook, concreteLook, grimeLook } from './road-look.js';   // [rx-road]
 import { box, cyl, paint, merge, rng } from '../geo.js';
 import { Tiles, Streamer } from './batch.js';
 import { EMB, CW_OUT, PARAPET } from './data.js';
@@ -176,16 +177,17 @@ export function buildPromenade(scene, W, quality = {}) {
     }
     for (let d = 0; d < 18; d++) { g.fillStyle = `rgba(70,58,44,${(Math.random() * 0.07).toFixed(3)})`; g.beginPath(); g.arc(Math.random() * w, Math.random() * w, 6 + Math.random() * 26, 0, 7); g.fill(); }
   });
-  const deckMat = new THREE.MeshStandardMaterial({ map: tiles, roughness: 0.86, color: 0xeee0cc });
-  const stoneMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, side: THREE.DoubleSide }), A.tex.concrete, 2, { k: 0.5, nor: 0.45 });
+  // [rx-road] granite pavers with dirt in the joints / weathered stone and concrete (src/realmap/road-look.js)
+  const deckMat = paverLook(); void tiles;
+  const stoneMat = concreteLook({ side: THREE.DoubleSide }, { formwork: 0 });
   const railTex = canvasTex(64, 32, (g) => {
     g.clearRect(0, 0, 64, 32);
     g.fillStyle = '#2b4f97'; g.fillRect(2, 0, 11, 32);
     g.fillStyle = '#e9e6dc'; g.fillRect(34, 0, 11, 32);
   });
   railTex.colorSpace = THREE.SRGBColorSpace;
-  const railMat = new THREE.MeshStandardMaterial({ map: railTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.15 });
-  const postMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.2 });
+  const railMat = grimeLook(new THREE.MeshStandardMaterial({ map: railTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.6, metalness: 0.15 }), { bottom: PY, height: 1.3 });   // [rx-road]
+  const postMat = grimeLook(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.2 }), { bottom: PY, height: 1.3 });   // [rx-road]
 
   // ---- deck, ledge, outer wall, railing, posts (2 m pieces along the curve) ----
   const T = new Tiles(500), UP = [0, 1, 0];

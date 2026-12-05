@@ -6,6 +6,7 @@ import { A, VARIANTS, pbrTop, tyreMat } from './assets.js';
 import { addBridgeHardware, addGandhiMaidan, addGolghar, GOLGHAR, addKans, addPMCHRamp, insideMaidan, installThelas, countryBoat, tetherNaav } from './patna.js';
 import { buildBridges, bridgeDeck, obbTop, underBridge } from './bridges.js';
 import { addRouteSigns, detailRotaries } from './signage.js';
+import * as RXL from './realmap/road-look.js';   // [rx-road]
 import { foliageWind, roadPatina, filterRoadDecals, riverfrontFurniture } from './scene-detail.js';
 import { riverSurface } from './river.js';
 import { buildDefaultCity, cityBlocked, FRONT_X, FAR_X } from './city-houses.js';
@@ -145,8 +146,8 @@ export function buildWorld(scene, quality, sky) {
     pbrTop(new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, color: 0xb0a890 }), A.tex.grass, 4, { k: 0.85, nor: 0.6 })), { receive: true });
 
   // ---------- carriageways ----------
-  const roadMat = pbrTop(new THREE.MeshStandardMaterial({ color: 0x74716b, roughness: .87 }), A.tex.asphalt, 3.6, { k: .83, nor: .24, rough: .57 });
-  roadPatina(roadMat, wet, { start: C.VIADUCT_START, end: RE });
+  // [rx-road] same photo-real carriageway as the real map (uv: 0..1 across 11 m from the median edge, z / 24)
+  const roadMat = RXL.asphaltLook({ mode: 'gp', wet, low: quality?.low });
   W.setWetness = (amount) => {
     wet.value = W.wetness = amount;
     roadMat.envMapIntensity = 1-amount*.57;
@@ -285,7 +286,7 @@ export function buildWorld(scene, quality, sky) {
     const wallT = TX.kerbTexture('#d9d3c4', '#b9b2a2'); wallT.repeat.set(1.5, 1);
     const opening = C.pmchZ(-16.45), wall = [];
     for (const [a,b] of [[-RE+6,opening-4.65],[opening+4.65,RE-6]]) wall.push(kerb(.3,.9,b-a,-16.45,.63,(a+b)/2));
-    add(new THREE.Mesh(merge(wall), pbrTop(new THREE.MeshStandardMaterial({ map: wallT, roughness: 0.95 }), A.tex.concrete, 2, { k: 0.6, wall: true })), { receive: true });
+    add(new THREE.Mesh(merge(wall), RXL.concreteLook({ vertexColors: false, color: 0xc4bfb3 })), { receive: true });   // [rx-road]
     // embankment: fill on top, grassy slope down to the city, stone-pitched slope down to the floodplain
     const zz = ZEND + 600;
     add(new THREE.Mesh(strip(-16.3, -zz, 22, C.VIADUCT_START, -0.06, 0, 1, 1 / 8, 60), pbrTop(new THREE.MeshStandardMaterial({ color: 0x9a9480, roughness: 1 }), A.tex.grass, 3, { k: 0.9 })), { receive: true });
@@ -461,7 +462,7 @@ export function buildWorld(scene, quality, sky) {
         W.addOBB(20.2, gh.z + s * 6, 0.4, 0.4);
       }
       if (gh.access) {
-        const sign = TX.signTexture(['एल.सी.टी. घाट', 'LCT GHAT'], { w: 512, h: 160, bg: '#1b4e77', font: (i) => i ? 'bold 48px Arial' : 'bold 56px "Kohinoor Devanagari", sans-serif' });
+        const sign = TX.signTexture(['एल.सी.टी. घाट', 'LCT GHAT'], { hwy: true, w: 512, h: 160, bg: '#1b4e77', font: (i) => i ? 'bold 48px Arial' : 'bold 56px "Kohinoor Devanagari", sans-serif' });
         const board = new THREE.PlaneGeometry(2.4, 0.75).rotateY(-Math.PI / 2).translate(20.75, 2.35, gh.z - gh.len * 0.43);
         add(new THREE.Mesh(board, new THREE.MeshStandardMaterial({ map: sign, roughness: 0.6 })));
         gate.push(paint(cyl(0.045, 0.045, 2.75, 6, 20.8, 1.55, gh.z - gh.len * 0.43), 0x6e7270));

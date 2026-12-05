@@ -10,7 +10,8 @@ import * as TX from '../tex.js';
 import { rng } from '../geo.js';
 import { loadOSM, Carriageway, RoadIndex, Land, EMB, GROUND, CW_IN, CW_OUT, PARAPET, LANES, ring } from './data.js';
 import { Tiles, Streamer } from './batch.js';
-import { buildRoad, buildLamps, buildParapets, buildMedianShrubs } from './road.js';
+import { buildRoad, buildLamps, buildParapets, buildMedianShrubs, roadStudPoints } from './road.js';
+import * as RX from './road-look.js';   // [rx-road]
 import { buildRealBridges, parapetGaps } from './bridges-real.js';   // real-roads
 import { decodeBuildings, decodeStreets, buildStreets, infill, buildBuildings, buildTanks, placeSigns, buildSignMeshes, SpatialGrid, shopTextures } from './city.js';
 import { Terrain, landTexture, buildWater, buildGhats, ghatHeight } from './terrain.js';
@@ -55,14 +56,16 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const citySide = (q) => (q.ci === 0 ? 1 : -1) * Math.sign(q.u) < 0;
 
   // ---------- materials ----------
-  const roadMat = pbrTop(new THREE.MeshStandardMaterial({ map: A.tex.roadside.roadTexture, roughness: 0.82 }), A.tex.asphalt, 4.4, { asphalt: true, nor: .31, rough: .88 });
-  const concMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), A.tex.concrete, 3, { k: 0.5, nor: 0.4, wall: true });
-  const medianMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), A.tex.grass, 2.5, { k: 0.8 });
+  // [rx-road] photo-real asphalt / concrete / median earth (src/realmap/road-look.js)
+  const roadMat = RX.asphaltLook({ mode: 'gp', wet, low: quality.low });
+  const concMat = RX.concreteLook();
+  const medianMat = RX.medianLook();
+  // [/rx-road]
   const slopeMat = pbrTop(new THREE.MeshStandardMaterial({ color: 0x9a9670, roughness: 1 }), A.tex.grass, 4, { k: 0.85, nor: 0.6 });
   const facade = TX.facadeTextures();
   const bldMat = new THREE.MeshStandardMaterial({ map: facade.map, vertexColors: true, roughness: 0.92, emissive: 0xffffff, emissiveMap: facade.emissive, emissiveIntensity: 0 });
   onNight((n) => { bldMat.emissiveIntensity = n * 0.85; });
-  roadPatina(roadMat,wet);
+  // [rx-road] wetness is handled inside asphaltLook (roadPatina no longer applied to the Ganga Path)
   const streetMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), A.tex.asphalt, 5, { k: 0.75, nor: 0.4, rough: 0.8 });
   const ghatMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.concrete, 2, { k: 0.5, nor: 0.5 });
   const headMat = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffe3b0, emissiveIntensity: 0 });
@@ -77,7 +80,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   for (const m of roadMeshes) { add(m); stream.add(m, 2600); }
   for (const p of pads) {
     const disc = new THREE.CircleGeometry(p.r, 48); disc.rotateX(-Math.PI / 2); disc.translate(p.x, 0.03, p.z);
-    add(new THREE.Mesh(disc, pbrTop(new THREE.MeshStandardMaterial({ color: 0x55565a, roughness: 0.85 }), A.tex.asphalt, 5, { k: 0.8 })));
+    add(new THREE.Mesh(disc, RX.asphaltLook({ mode: 'plain', wet })));   // [rx-road]
     const skirt = new THREE.CylinderGeometry(p.r, p.r + 6, EMB, 48, 1, true); skirt.translate(p.x, -EMB / 2, p.z);
     add(new THREE.Mesh(skirt, slopeMat));
     const isl = new THREE.CylinderGeometry(7, 7, 0.3, 32); isl.translate(p.x, 0.15, p.z);
@@ -179,8 +182,22 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   { // the Ganga Path's parapets, open where ramps, links and decks join at grade; median planting
     const ghatGaps = [];   // [real-river] openings at the at-grade ghats
     for (const c of cws) for (let i = 0; i + 1 < c.n; i++) if (riverOpt.gap(c, i)) ghatGaps.push({ c, i0: i, i1: i, side: 1, ghat: true });
-    const pt = buildParapets(cws, [...parapetGaps(cws, index, [...links, ...RB.decks]), ...ghatGaps], 500);
+    const gpGaps = parapetGaps(cws, index, [...links, ...RB.decks]);
+    const pt = buildParapets(cws, [...gpGaps, ...ghatGaps], 500);
     for (const m of pt.meshes({ conc: concMat }, { shadow: { conc: true } })) { add(m); stream.add(m, 2600); }
+    { // [rx-road] junction mouths (oil and rubber on the asphalt) and road studs in ~600 m chunks, streamed
+      const J = roadMat.userData.junctions; let n = 0;
+      { const i = eb.s.findIndex((v) => v > 1500); if (i > 0) roadMat.userData.drift.set(eb.x[i], eb.z[i], 1900, 1); }   // sand at Digha
+      for (const g of gpGaps) {
+        const i = Math.round((g.i0 + g.i1) / 2), c = g.c, x = c.x[i] + c.nx[i] * 2, z = c.z[i] + c.nz[i] * 2;
+        if (n < J.length && !J.slice(0, n).some((v) => Math.hypot(v.x - x, v.y - z) < 30)) J[n++].set(x, z, 45, 1);
+      }
+      const chunks = new Map();
+      for (const p of roadStudPoints(cws)) { const k = p.ci + ':' + Math.floor(p.s / 600); let a = chunks.get(k); if (!a) chunks.set(k, a = []); a.push(p); }
+      let nStud = 0;
+      for (const pts of chunks.values()) for (const m of RX.buildStuds(pts, onNight)) { add(m); stream.items.push({ mesh: m, range: 320, c: m.boundingSphere.center, r: m.boundingSphere.radius }); nStud += m.count / 2; }
+      stats.studs = nStud;
+    }
     const sh = buildMedianShrubs(cws, R, quality); sh.meshes.forEach(add); stats.shrubs = sh.count;
   }
   stats.decks = RB.decks.length;

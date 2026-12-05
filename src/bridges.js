@@ -434,7 +434,7 @@ export function buildBridges(scene, W, k) {
       if (i % 2 && x > C.WATER_X + 20 && x < 1150) streaks.push(decal(x, CZ + 62, C.WATER_Y + 0.03, 2.4, 120, 0, 0xffc070, 0.45));
     }
     // direction gantry at the start of the approach, signs, km stones, far-bank barricade (edge of the map)
-    const sg = TX.signTexture(['सोनपुर · हाजीपुर · छपरा', 'SONPUR · HAJIPUR · CHHAPRA  →  JP SETU'], { w: 1024, h: 256, bg: '#0d5a2a', fg: '#ffffff', border: '#ffffff', font: (j) => (j === 0 ? 'bold 64px "Kohinoor Devanagari", "Noto Sans Devanagari", Arial' : 'bold 46px Arial') });
+    const sg = TX.signTexture(['सोनपुर · हाजीपुर · छपरा', 'SONPUR · HAJIPUR · CHHAPRA  →  JP SETU'], { hwy: true, w: 1024, h: 256, bg: '#0d5a2a', fg: '#ffffff', border: '#ffffff', font: (j) => (j === 0 ? 'bold 64px "Kohinoor Devanagari", "Noto Sans Devanagari", Arial' : 'bold 46px Arial') });
     const sm = new THREE.MeshStandardMaterial({ map: sg, emissiveMap: sg, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.6 });
     onNight((n) => { sm.emissiveIntensity = n * 0.55; });
     const gx = 58, gy = f(gx) + 1.0;
@@ -559,7 +559,7 @@ export function buildBridges(scene, W, k) {
       lamps.push(paint(cyl(0.1, 0.16, 10, 8, x, 1.0 + 5, CZ), 0x8a8f94));
       for (const s of [-1, 1]) { lamps.push(paint(box(0.08, 0.08, 2.2, x, 10.85, CZ + s * 1.1), 0x8a8f94)); heads.push(box(0.55, 0.13, 0.28, x, 10.75, CZ + s * 2.1)); haloAt(x, 10.55, CZ + s * 2.1, 0xffd9a0, 1.1); pools.push(decal(x, CZ + s * 4.2, 0.06, 12, 12, 0, 0xfff0d8, 0.45)); }
     }
-    const sg = TX.signTexture(['अटल पथ · बोरिंग रोड · राजा बाजार', '←  ATAL PATH · BORING ROAD · RAJA BAZAR'], { w: 1024, h: 256, bg: '#0d5a2a', fg: '#ffffff', border: '#ffffff', font: (j) => (j === 0 ? 'bold 60px "Kohinoor Devanagari", "Noto Sans Devanagari", Arial' : 'bold 42px Arial') });
+    const sg = TX.signTexture(['अटल पथ · बोरिंग रोड · राजा बाजार', '←  ATAL PATH · BORING ROAD · RAJA BAZAR'], { hwy: true, w: 1024, h: 256, bg: '#0d5a2a', fg: '#ffffff', border: '#ffffff', font: (j) => (j === 0 ? 'bold 60px "Kohinoor Devanagari", "Noto Sans Devanagari", Arial' : 'bold 42px Arial') });
     const sm = new THREE.MeshStandardMaterial({ map: sg, emissiveMap: sg, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.6 });
     onNight((n) => { sm.emissiveIntensity = n * 0.55; });
     const gx = -58, board = new THREE.PlaneGeometry(7.4, 1.85); board.rotateY(Math.PI / 2); board.translate(gx, 7.2, CZ + 4.2);
