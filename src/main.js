@@ -21,7 +21,7 @@ import { HUD } from './hud.js';
 import { Police } from './police.js';
 import { SCORPIO_S11, Z_BLACK, addPlates } from './scorpio-s11.js';
 const MY_CAR = 'Fortuner', MY_PLATE = 'BR 01 AA 0001';   // the player's own black Fortuner
-import { VehicleInteractions } from './interactions.js';
+import { supportsInteraction, VehicleInteractions } from './interactions.js';
 import { createInspector } from './inspection.js';
 import { Sound } from './audio.js';
 import { createFullMap } from './fullmap.js';
@@ -155,8 +155,12 @@ const moonColor = new THREE.Color(0x9fb4d8), rainTint = new THREE.Color(), rainD
 const flashDir = new THREE.Vector3(), lightDir = new THREE.Vector3(.3, 1, .2).normalize();
 let lampN = 0, lightingNight = -1, lightingGold = -1, lastFlash = 0;
 // rx-light: daylight balance (sun : sky ~ 4 : 1 on the ground, as on a dusty clear afternoon)
-const DAY = { sun: +(Q.get('sun') ?? 6), env: +(Q.get('env') ?? .7), exposure: +(Q.get('exp') ?? 1.38),
-  fog: +(Q.get('fogd') ?? .00048), haze: +(Q.get('haze') ?? .7) };
+function lightOption(name, fallback) {
+  const raw = Q.get(name), value = Number(raw);
+  return raw !== null && raw.trim() && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+const DAY = { sun: lightOption('sun',6), env: lightOption('env',.7), exposure: lightOption('exp',1.38),
+  fog: lightOption('fogd',.00048), haze: lightOption('haze',.7) };
 const DEG = Math.PI / 180, smooth01 = THREE.MathUtils.smoothstep;
 const BAKED_SUN_AZ = Math.atan2(SUN_DAY.z, SUN_DAY.x);
 // Sunlight through the air: Rayleigh + Patna's dust/smoke aerosol along the Kasten-Young air mass,
@@ -478,7 +482,7 @@ function updateCamera(dt) {
 function nearestEnterable() {
   let best = null, bd = 1.55;
   const check = (kind, v) => {
-    if (!sameLevel(walker.y, 1.6, v) || v.interaction || (kind === 'ai' && v.speed > 2.2)) return;
+    if (!supportsInteraction(v) || !sameLevel(walker.y, 1.6, v) || v.interaction || (kind === 'ai' && v.speed > 2.2)) return;
     const o = vehicleBox(v), dx = walker.x - v.x, dz = walker.z - v.z;
     const d = Math.hypot(Math.max(0, Math.abs(dx * o.c - dz * o.s) - o.hw), Math.max(0, Math.abs(dx * o.s + dz * o.c) - o.hl));
     if (d < bd) { bd = d; best = { kind, v }; }
@@ -740,7 +744,7 @@ function step(dt, draw = true) {
   if (mode === 'car') {
     hud.speed(car.speed * 3.6, TYPES[car.type].maxV * 3.6,
       car.variant === SCORPIO_S11 ? 'Scorpio Classic S11' : car.variant === MY_CAR ? 'Toyota Fortuner' : carName(car.type));
-    hud.prompt(interactions.active ? '' : car.speed < .9 ? 'F  get out' : '');
+    hud.prompt(interactions.active ? '' : car.speed < .9 && supportsInteraction(car) ? 'F  get out' : '');
     const ratios = car.type === 'auto' || car.type === 'bike' ? [3.5,7.5,12.5,20,30] : [5.2,10.8,17.8,26,37,51];
     const spd = Math.abs(car.vf), limit = ratios.find((v)=>spd<v) ?? ratios.at(-1);
     const rpm = THREE.MathUtils.clamp(.18 + (spd/limit) * .74 + (car.pedal || 0) * .09,.18,1.15);
@@ -782,6 +786,13 @@ let sampleStart = 0, sampleCount = 0, lateFrames = 0, healthyWindows = 0, lastCh
 quality.budget = 0;
 const tick = 1/60;
 let accumulator = 0;
+function advanceSimulation(dt) {
+  accumulator = Math.min(accumulator+dt,tick*3);
+  let substeps=0;
+  while (accumulator >= tick - 1e-5 && substeps++ < 3) {
+    step(tick,false); accumulator = Math.max(0,accumulator-tick);
+  }
+}
 function frame(now) {
   const raw = Math.max(0, (now - last) / 1000); last = now;
   if (raw === 0) { requestAnimationFrame(frame); return; }
@@ -810,11 +821,7 @@ function frame(now) {
     }
   }
   if (!document.hidden) {
-    accumulator = Math.min(accumulator+dt,tick*3);
-    let substeps=0;
-    while (accumulator >= tick - 1e-5 && substeps++ < 3) {
-      step(tick,false); accumulator = Math.max(0,accumulator-tick);
-    }
+    advanceSimulation(dt);
     drawFrame();
   } else accumulator = 0;
   if (!Q.has('capture')) requestAnimationFrame(frame);
@@ -836,6 +843,7 @@ if (Q.get('cam')) camS.mode = Math.max(0, MODES.findIndex((m) => m.toLowerCase()
 if (Q.has('capture')) {
   // deterministic stepping for headless checks
   window.__step = (dt, keysDown = [], draw = true) => { keys.clear(); keysDown.forEach((c) => keys.add(c)); step(dt,draw); };
+  window.__advance = advanceSimulation;
   window.__press = (c) => once.add(c);
   window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, weather, camS, camera, renderer, crowd, life, police, get hp() { return hp; }, set hp(v) { hp = v; }, interactions, get jack() { return interactions.active; }, get parked() { return parked; }, fullmap,
     // rx-light: headless camera checks (move the camera, refresh the shadow box, render with post)

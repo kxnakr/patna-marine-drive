@@ -19,6 +19,8 @@
 
   - Mahindra Scorpio Classic S11 (Stealth Black) is an editable Blender model made for this project, exported at two detail levels. The [Mahindra Scorpio Classic brochure](https://auto.mahindra.com/on/demandware.static/-/Sites-amc-Library/default/dw560e60c0/SCRC/Scorpio-Classic-Brochure_SV.pdf) and [S11 exterior photos](https://www.carwale.com/mahindra-cars/scorpio/images/scorpio-classic-left-rear-three-quarter-423783/) were visual references. The registration number is fictional.
 
+  The Scorpio Classic and Fortuner front-door assemblies, inner pulls, hinge pivots and grip anchors were prepared in Blender with the scripts in `tools/blender/`. The Fortuner edits retain David_Holiday’s original asset attribution and CC BY 4.0 terms.
+
   The auto-rickshaw (Auto) and e-rickshaw (Erick) are original models built in Blender for this project. The JP Setu, Atal Path, Gandhi Setu and train are built in code.
 
   The vehicle shadow meshes are simplified silhouettes of the credited vehicle models. Tyre components on the Thar, Scorpio, Fortuner and truck have been regrouped around their authored wheel centres.

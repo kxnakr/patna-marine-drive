@@ -12,6 +12,8 @@ const profiles = {
   bike: { transfer: 1.03, pause: .26 },
   scooter: { transfer: .88, pause: .24 },
 };
+const riggedCabins = new Set(['ScorpioS11','Fortuner']);
+export const supportsInteraction = (vehicle) => vehicle.type === 'bike' || vehicle.type === 'auto' || riggedCabins.has(vehicle.variant);
 const profileFor = (v) => v.type === 'bike' ? (v.variant.includes('03') || /Activa/i.test(v.variant) ? profiles.scooter : profiles.bike)
   : v.type === 'auto' ? profiles.auto : /^(bus|truck)$/.test(v.type) ? profiles.tall : profiles.car;
 
@@ -25,6 +27,9 @@ const toWorld = (v, x, z) => {
 };
 const grip = new THREE.Vector3(), hip = new THREE.Vector3(), foot = new THREE.Vector3();
 const localSeat = new THREE.Vector3(), target = new THREE.Vector3();
+const normal = new THREE.Vector3(), doorPoint = new THREE.Vector3(), shoulder = new THREE.Vector3();
+const elbow = new THREE.Vector3(), wrist = new THREE.Vector3();
+const standingFeet = [new THREE.Vector3(),new THREE.Vector3()];
 
 export class VehicleInteractions {
   constructor(services) {
@@ -66,29 +71,33 @@ export class VehicleInteractions {
 
   access(v, side, exiting, pv = null) {
     const profile = profileFor(v);
-    const pivot = pv?.getDoor(side);
-    if (pv?.hasCabinDoors && !pivot) return null;
+    const door = pv?.getDoor(side);
+    if (pv?.hasCabinDoors && !door) return null;
     const seat = pv?.driver.position || v.seats?.[0];
     const baseZ = seat?.z ?? (v.type === 'bike' ? -.20 : v.type === 'auto' ? .37 : -.12);
     if (side > 0 && pv?.passengers?.some(p => p.position.x > 0 && Math.abs(p.position.z-baseZ) < .56)) return null;
-    const swingZ = pivot?.position.z ?? baseZ + .60;
-    const length = pivot?.userData.length ?? Math.min(1.25, v.dims.L * .25);
-    const z = pivot ? THREE.MathUtils.clamp(baseZ, swingZ - length + .25, swingZ - .27) : baseZ;
-    const clearSide = side * (v.dims.W / 2 + this.walker.r + .09);
-    const stand = { x: clearSide, z: z - (pivot ? .31 : .11), side };
+    const swingZ = door?.pivot.position.z ?? baseZ + .60;
+    const length = door?.length ?? Math.min(1.25, v.dims.L * .25);
+    const z = door ? clamp(baseZ, swingZ-length+.14, swingZ-.27) : baseZ;
+    const clearSide = side * (v.dims.W / 2 + this.walker.r + .07);
+    const stand = { x: clearSide, z: z - .11, side };
     const at = toWorld(v, stand.x, stand.z);
     if (!this.pointClear(v, at.x, at.z, this.walker.r, .25, true)) return null;
-    if (pivot || !pv && !['bike','auto'].includes(v.type)) {
-      for (const opening of [.23, .55, .86, 1.08]) {
-        for (const along of [.35, .67, .93]) {
-          const x = (pivot?.position.x ?? side * v.dims.W * .44) + side * Math.sin(opening) * length * along;
-          const p = toWorld(v, x, swingZ - Math.cos(opening) * length * along);
-          if (!this.pointClear(v, p.x, p.z, .10, Math.min(v.dims.H * .60, 1.25))) return null;
-        }
+    if (door) {
+      for (const opening of [.15,.36,.58,.80,1.01]) {
+        if (!this.sweepClear(v,door,opening)) return null;
       }
     }
     const route = exiting ? [stand] : this.route(v, stand);
-    return route && { stand, side, route, profile, pivot, z };
+    return route && { stand, side, route, profile, door, z };
+  }
+
+  sweepClear(v, door, opening) {
+    for (const fraction of [.23,.50,.76,1]) {
+      const p=door.sample(opening,fraction,doorPoint);
+      if (!this.pointClear(v,p.x,p.z,.095,p.y-v.y)) return false;
+    }
+    return true;
   }
 
   start(target, exiting = false) {
@@ -96,6 +105,11 @@ export class VehicleInteractions {
     const { v } = target;
     if (Math.abs(v.speed || 0) > (exiting ? .9 : 2.2) || Math.abs(v.spin || 0) > .3 || Math.abs(v.lean || 0) > .65 && exiting) return false;
     const pv = target.kind === 'own' ? v : null;
+    const cabin = !['bike','auto'].includes(v.type);
+    if (cabin && (pv ? !pv.doors.size : !supportsInteraction(v))) {
+      this.message('This vehicle has a sealed cabin model');
+      return false;
+    }
     const position = toLocal(v, this.walker.x, this.walker.z);
     const occupied = !exiting && (target.kind === 'ai' || pv?.npc);
     const nearSide = Math.sign(position.x) || -1;
@@ -126,18 +140,19 @@ export class VehicleInteractions {
       this.message('Finishing the current movement');
       return false;
     }
-    if (j.pivot) j.pivot.userData.target = 0;
-    this.finish(j, false);
+    if (j.door && j.door.state !== 'closed') this.close(j,false);
+    else this.finish(j,false);
     return true;
   }
 
   finish(j, completed) {
-    if (j.pivot) j.pivot.userData.target = 0;
+    j.door?.release(j);
     if (j.target.kind === 'ai') {
       j.target.v.jacked = false;
       j.target.v.interaction = null;
     }
     if (j.pv) j.pv.interaction = null;
+    this.walker.av.doorContact = null;
     this.active = null;
     this.last = completed ? 'complete' : 'cancelled';
     if (completed) this.complete(j.pv, j.exiting);
@@ -152,20 +167,38 @@ export class VehicleInteractions {
     w.av.move(0, dt, 'idle', 'walk', 0, {lockFeet:false});
   }
 
-  handle(j, av, amount, inside = false) {
-    if (amount < .002) return;
-    if (j.pivot) {
-      grip.copy(j.pivot.userData.handle);
-      if (inside) {
-        grip.x -= j.side * .17; grip.z += .27;
-        amount *= 1-smoothstep(j.pivot.userData.position,.42,.98);
+  handle(j, av, amount, inside = false, adjust = false) {
+    if (!j.door) return Infinity;
+    const door = j.door;
+    door.grip(grip, inside);
+    door.outward(normal);
+    if (inside) normal.negate();
+    const side = j.side < 0 ? 'Right' : 'Left';
+    if (adjust) {
+      const arm = av.bones[side+'Arm'];
+      const fore = av.bones[side+'ForeArm'], hand = av.bones[side+'Hand'];
+      if (arm && fore && hand) {
+        if (!inside) av.feet.forEach((f,i)=>f.ankle?.getWorldPosition(standingFeet[i]));
+        arm.getWorldPosition(shoulder);
+        fore.getWorldPosition(elbow);
+        hand.getWorldPosition(wrist);
+        const reach=shoulder.distanceTo(elbow)+elbow.distanceTo(wrist);
+        target.subVectors(grip,shoulder);
+        const dist = target.length();
+        const budget = inside ? .48 : .31;
+        target.setY(0).clampLength(0,Math.min(budget,Math.max(0,dist-reach+.095))*amount);
+        av.root.position.add(target);
+        av.bones.Spine?.rotateX((inside ? -.20 : -.07)*amount);
+        av.root.updateMatrixWorld(true);
+        if (!inside) av.feet.forEach((f,i)=>{ if (f.ankle) av.footTo(i,standingFeet[i],.92); });
       }
-      j.pivot.localToWorld(grip);
-    } else {
-      grip.set(j.side * j.pv.dims.W * .30, j.pv.driver.position.y + .22, j.pv.driver.position.z + .46);
-      j.pv.body.localToWorld(grip);
     }
-    av.handTo(j.side < 0 ? (inside ? 'Right' : 'Left') : (inside ? 'Left' : 'Right'), grip, amount);
+    return av.contactHand(side,grip,normal,amount);
+  }
+
+  close(j, completed) {
+    j.completed=completed;
+    this.next(j,'close');
   }
 
   drivePose(v, dt) {
@@ -223,9 +256,9 @@ export class VehicleInteractions {
     const base = toWorld(v, stand.x, stand.z);
     const ground = this.world.heightAt(base.x, base.z, v.y);
     const scale = npc?.scale ?? v.driver.scale.x;
-    const start = smoothstep(u, .07, .52), slide = smoothstep(u, .29, .80), legs = smoothstep(u, .40, 1);
+    const start = smoothstep(u, .04, .47), slide = smoothstep(u, .28, .89), legs = smoothstep(u, .24, .98);
     const entryHeading = v.yaw - j.side * Math.PI * .49;
-    const facing = entryHeading + angle(entryHeading, v.yaw) * smoothstep(u, .07, .82);
+    const facing = entryHeading + angle(entryHeading, v.yaw) * smoothstep(u, .20, .90);
     if (npc) {
       av.root.scale.setScalar(scale);
       av.root.rotation.set(0,facing,0,'YXZ');
@@ -237,18 +270,24 @@ export class VehicleInteractions {
     localSeat.copy(npc?.position || v.driver.position);
     v.body.localToWorld(localSeat);
     const portal = toWorld(v, j.side * (v.dims.W * .5 + .03), j.z);
-    const middle = smoothstep(u, .05, .42);
+    const middle = smoothstep(u, .07, .48);
     hip.x = lerp(lerp(base.x, portal.x, middle), localSeat.x, slide);
     hip.z = lerp(lerp(base.z, portal.z, middle), localSeat.z, slide);
-    hip.y = lerp(hip.y, localSeat.y, start) - (bike ? -.055 : .12) * Math.sin(Math.PI * slide);
-    const pitch = (bike ? .25 : .37) * Math.sin(Math.PI * start);
+    hip.y = lerp(hip.y, localSeat.y, start) - (bike ? -.055 : .17) * Math.sin(Math.PI * slide);
+    const pitch = (bike ? .25 : .51) * Math.sin(Math.PI * start);
     av.seatPose(bike ? 'bike' : 'car', legs, hip, pitch, j.side * .15 * Math.sin(Math.PI * slide), 0, 1);
     if (!npc) {
       const outer = j.side < 0 ? 1 : 0, weight = 1 - smoothstep(u,.23,.68);
       foot.set(base.x + Math.cos(v.yaw) * j.side * .06, ground + .085, base.z - Math.sin(v.yaw) * j.side * .06);
       av.footTo(outer, foot, weight * smoothstep(u,0,.15));
       if (bike) this.drivingHands(v,av,smoothstep(u,.33,.88));
-      else this.handle(j,av,(1-smoothstep(u,.32,.79))*.75);
+      else if (j.door) {
+        const insideFoot = 1-outer, leg=smoothstep(u,.13,.62);
+        foot.set(j.side*-.04 + localSeat.x,ground+.17,localSeat.z+.29);
+        foot.lerp(target.set(base.x,ground+.08,base.z+.14),1-leg);
+        foot.y += Math.sin(leg*Math.PI)*.28;
+        av.footTo(insideFoot,foot,smoothstep(u,.04,.15)*(1-smoothstep(u,.69,.98)));
+      }
       this.walker.x = av.root.position.x; this.walker.z = av.root.position.z;
       this.walker.y = Math.max(ground, av.root.position.y);
     }
@@ -280,6 +319,7 @@ export class VehicleInteractions {
     }
     const v = j.pv;
     if (!v.group.parent) { this.finish(j,false); return false; }
+    w.av.doorContact=null;
     const drift = Math.hypot(v.x-j.origin.x,v.z-j.origin.z);
     if (drift > .35 && ['stop','approach','align','reach','open'].includes(j.phase) && this.cancel()) {
       this.message('Vehicle moved'); return false;
@@ -304,20 +344,35 @@ export class VehicleInteractions {
       else this.prepareWalker(target.set(w.x, y, w.z), heading, dt, 1);
     }
     if (j.phase === 'reach') {
-      this.handle(j,w.av,ease(j.elapsed / j.profile.pause),j.exiting);
-      if (j.elapsed > j.profile.pause) {
-        this.sound('handle',at.x,y + .9,at.z);
-        if (j.pivot) j.pivot.userData.target = 1.04;
-        if (j.pivot || j.occupied) this.next(j,j.pivot ? 'open' : 'vacate');
-        else this.beginTransfer(j);
-      }
-    } else if (j.phase === 'open') {
-      this.handle(j,w.av,1,j.exiting);
-      if (j.elapsed > .10 && !j.hinge) { j.hinge = true; this.sound('hinge',at.x,y + .75,at.z); }
-      if (j.pivot.userData.position > .85) {
+      const amount=ease(j.elapsed / j.profile.pause);
+      const error=this.handle(j,w.av,amount,j.exiting,true);
+      if (j.door) {
+        if (amount>.97 && error<.034) {
+          this.sound('handle',at.x,y+.9,at.z);
+          j.door.request(j,true);
+          this.next(j,'open');
+        } else if (j.elapsed>1.15) {
+          this.message('Could not reach the door handle');
+          this.finish(j,false);
+        }
+      } else if (j.elapsed>j.profile.pause) {
         if (j.occupied) this.next(j,'vacate'); else this.beginTransfer(j);
       }
-      else if (j.elapsed > 1.4) this.finish(j,false);
+    } else if (j.phase === 'open') {
+      const door=j.door;
+      const angleBefore=door.angle;
+      if (!door.step(dt,amount=>this.sweepClear(v,door,amount))) {
+        this.message('Door swing blocked');
+        this.close(j,false);
+      } else {
+        const contact=j.exiting ? 1-smoothstep(door.angle,.36,.57) : 1;
+        this.handle(j,w.av,contact,j.exiting,true);
+        if (angleBefore===0 && door.angle>0) this.sound('hinge',at.x,y+.75,at.z);
+        if (door.state==='open') {
+          w.av.doorContact=null;
+          if (j.occupied) this.next(j,'vacate'); else this.beginTransfer(j);
+        }
+      }
     } else if (j.phase === 'vacate') {
       if (!j.npcStand) {
         const placements = [.96,-1.05,.55].map(z => ({x:j.stand.x+j.side*.42,z:j.stand.z+z}));
@@ -328,7 +383,6 @@ export class VehicleInteractions {
         if (!j.npcStand || !v.npc) { if (!v.npc) this.beginTransfer(j); else this.finish(j,false); return true; }
         this.sound('startle',at.x,y+.9,at.z);
       }
-      this.handle(j,w.av,.53);
       const amount = clamp(j.elapsed / (j.profile.transfer + .24), 0, 1);
       this.transfer(j,v.npc.avatar,1 - ease(amount),dt,v.npc);
       if (amount >= 1) {
@@ -340,7 +394,6 @@ export class VehicleInteractions {
     } else if (j.phase === 'righting') {
       const lift = smoothstep(j.elapsed,.04,.70);
       j.support = lift;
-      this.handle(j,w.av,1);
       w.av.bones.Spine?.rotateX(Math.sin(lift*Math.PI)*.34);
       if (j.elapsed>.74 && Math.abs(v.lean)<.20) this.next(j,'transfer');
       else if (j.elapsed>1.8) this.finish(j,false);
@@ -354,23 +407,35 @@ export class VehicleInteractions {
         this.sound(j.exiting ? 'land' : v.type === 'bike' ? 'mount' : 'seat',at.x,y+.3,at.z);
       }
       if (fraction >= 1) {
-        if (j.pivot) { j.pivot.userData.target = 0; this.next(j,'close'); }
-        else this.finish(j,true);
+        if (j.door) this.close(j,true); else this.finish(j,true);
       }
     } else if (j.phase === 'recover') {
       const recovery = j.recovery;
       const u = smoothstep(j.elapsed,0,.61);
       j.progress = lerp(recovery.from,recovery.to,u);
       this.transfer(j,w.av,j.progress,dt);
-      if (u >= 1) this.finish(j,recovery.completed);
+      if (u >= 1) { if (j.door) this.close(j,recovery.completed); else this.finish(j,recovery.completed); }
     } else if (j.phase === 'close') {
-      if (j.exiting) this.prepareWalker(target.set(at.x,y,at.z),heading,dt,1);
-      else this.drivePose(v,dt);
-      this.handle(j,w.av,1-smoothstep(j.elapsed,.11,.51),!j.exiting);
-      if (j.pivot.userData.position < .06 || j.elapsed > 1.1) {
-        this.sound('close',at.x,y + .65,at.z);
-        this.finish(j,true);
+      const door=j.door, seated=j.completed ? !j.exiting : j.exiting;
+      if (seated) this.drivePose(v,dt);
+      else this.prepareWalker(target.set(w.x,y,w.z),heading,dt,1);
+      const contact=ease(j.elapsed / .24);
+      const error=this.handle(j,w.av,contact,seated,true);
+      if (door.state==='closed') {
+        this.sound('close',at.x,y+.65,at.z);
+        this.finish(j,j.completed);
+      } else if (door.state==='closing') {
+        if (!door.step(dt,amount=>this.sweepClear(v,door,amount))) {
+          door.request(j,true);
+          this.next(j,'unblock');
+        } else this.handle(j,w.av,1,seated,true);
+      } else if (door.state==='open' || door.state==='opening') {
+        if (contact>.94 && (error<.045 || !j.completed)) door.request(j,false);
+        else if (j.elapsed>1.3) { this.message('Door remains open'); this.finish(j,j.completed); }
       }
+    } else if (j.phase === 'unblock') {
+      if (j.door.step(dt,amount=>this.sweepClear(v,j.door,amount)) && j.door.state==='open') this.finish(j,j.completed);
+      else if (j.elapsed>1.1) { this.message('Door obstructed'); this.finish(j,j.completed); }
     }
     return true;
   }

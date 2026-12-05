@@ -2,3 +2,4 @@
 node_modules/
 .claude/
 tools/osm/cache/
+__pycache__/

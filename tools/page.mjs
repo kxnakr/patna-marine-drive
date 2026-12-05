@@ -1,7 +1,7 @@
 // Screenshot any project page headlessly: node tools/page.mjs <path?query> <out.png> [evalJS] [w] [h]
 import { createRequire } from 'module';
 import fs from 'fs'; import path from 'path';
-const require = createRequire('/Users/shashwat/Documents/ChatGPT/hello/aetheria/');
+const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
 const [url, out, ev = '', W = '1200', H = '600'] = process.argv.slice(2);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');

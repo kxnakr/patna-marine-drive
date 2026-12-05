@@ -112,8 +112,8 @@ def parent_at(obj, parent):
 def marker(name, position, parent, collection):
     obj = bpy.data.objects.new(name,None)
     collection.objects.link(obj)
-    obj.location = position
-    parent_at(obj,parent)
+    obj.parent = parent
+    obj.location = parent.matrix_world.inverted() @ Vector(position)
     return obj
 
 
@@ -131,12 +131,9 @@ def export(directory, lod):
     root = bpy.data.objects.new("veh_ScorpioS11",None)
     coll.objects.link(root)
     sources = {}
-    interior_door = {"int_door_armL0", "int_door_armR0"}
     for name in ("S11","INT"):
         for obj in bpy.data.collections[name].objects:
             if obj.type != "MESH":
-                continue
-            if lod and name == "INT" and obj.name not in interior_door:
                 continue
             if lod and (obj.name.startswith(("chassis","axle","diff","exhaust","antenna","tl_","hl_cup","lens_proj","step","decal_txt","badge","wiper")) or "nut" in obj.name):
                 continue
@@ -207,6 +204,8 @@ def export(directory, lod):
         assembled = join(name,objects)
         parent_at(assembled,root)
         if lod and name == "body_ScorpioS11":
+            reduce(assembled,.42)
+        elif lod and name == "int_cabin":
             reduce(assembled,.42)
     filepath = directory / ("" if lod else "hi") / "ScorpioS11.glb"
     filepath.parent.mkdir(parents=True,exist_ok=True)

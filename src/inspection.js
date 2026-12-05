@@ -1,14 +1,13 @@
 import * as THREE from 'three';
 
 const dotGeometry = new THREE.SphereGeometry(.053,8,6);
-const markerColors = [0xffc44c,0xff7676,0x50e4ff,0x80fc8a,0xf692ff];
+const markerColors = [0xffc44c,0xff7676,0x50e4ff,0x80fc8a,0xf692ff,0xffa15c];
 
 export function createInspector(scene, renderer, walker, crowd, interactions, getCar) {
   let enabled = false, previous = 0, frameMs = 0, cpuMs = 0, gpuMs = null, panel, skeleton, boundary, labels, marks;
   const gl = renderer.getContext();
   let activeQuery, pendingQuery, timer;
   const scratch = new THREE.Vector3();
-  const handle = new THREE.Vector3();
   function toggle(value = !enabled) {
     enabled = value;
     if (!panel) {
@@ -65,10 +64,11 @@ export function createInspector(scene, renderer, walker, crowd, interactions, ge
     boundary.box.applyMatrix4(v.group.matrixWorld);
     const points=[
       a.feet.filter(f=>f.planted).map(f=>f.lock),
-      [...v.doors.values()].filter(Boolean).map(p=>p.getWorldPosition(new THREE.Vector3())),
-      [...v.doors.values()].filter(Boolean).map(p=>p.localToWorld(handle.copy(p.userData.handle)).clone()),
+      [...v.doors.values()].flatMap(({pivot})=>[pivot.localToWorld(new THREE.Vector3(0,-.34,0)),pivot.getWorldPosition(new THREE.Vector3()),pivot.localToWorld(new THREE.Vector3(0,.50,0))]),
+      [...v.doors.values()].flatMap(d=>[d.grip(new THREE.Vector3()),d.grip(new THREE.Vector3(),true)]),
       v.driver ? [v.driver.getWorldPosition(scratch).clone()] : [],
       [...crowd.pool.active].flatMap(p=>p.av.reaction?.valid ? p.av.reaction.nodes.map(n=>n.position) : []).slice(0,24),
+      a.doorContact ? [a.doorContact.target,a.doorContact.actual] : [],
     ];
     for (const [i,mesh] of marks.entries()) {
       mesh.count=points[i].length;
@@ -84,9 +84,10 @@ export function createInspector(scene, renderer, walker, crowd, interactions, ge
       (frameMs>0 ? (1000/frameMs).toFixed(0)+' FPS' : 'FPS —')+'   CPU '+cpuMs.toFixed(1)+'ms   GPU '+(gpuMs?.toFixed(1) ?? '—')+'ms',
       'Pose '+a.cur+'   '+Object.entries(a.w).filter(([,w])=>w>.02).map(([name,w])=>name+' '+w.toFixed(2)).join(' · '),
       'Interaction '+(j?.phase ?? interactions.last)+'   '+(j?.side ?? '—')+'   '+(j?.progress.toFixed(2) ?? '—'),
+      'Door '+(j?.door?.state ?? '—')+'   grip error '+(a.doorContact ? Math.round(a.doorContact.error*1000)+' mm' : '—'),
       'Constraints '+a.feet.map(f=>f.planted?'plant':'swing').join(' / ')+'   seats '+(j?.pv?.interaction?'reserved':'open'),
       'Nearby '+(people.join('  ') || '—'),
-      'Yellow feet   Pink hinges   Cyan handles   Green seat   Purple reaction joints',
+      'Yellow feet   Pink hinge axis   Cyan pulls   Orange wrist target and actual',
     ].join('\n');
   }
   return {toggle,update,renderStart,renderEnd,get enabled(){return enabled;}};

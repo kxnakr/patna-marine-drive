@@ -1,10 +1,11 @@
 // Headless check: node tools/shot.mjs <name> "<query>" <steps> [keys,comma] [w] [h]
-// Serves files via page.route; needs playwright-core (borrowed from another local project).
+// Serves files via page.route; requires a local playwright-core installation.
 import { createRequire } from 'module';
-const require = createRequire('/Users/shashwat/Documents/ChatGPT/hello/aetheria/');
+import { tmpdir } from 'node:os';
+const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
 const [name = 'a', query = '', steps = '60', keyStr = '', W = '1280', H = '720'] = process.argv.slice(2);
-const OUT = process.env.OUT || '/private/tmp/claude-501/s/195188918881/scratchpad';
+const OUT = process.env.OUT || tmpdir();
 const browser = await chromium.launch({ headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
 const page = await (await browser.newContext({ viewport: { width: +W, height: +H } })).newPage();
 const errs = [];

@@ -12,6 +12,8 @@ const cupGeo = new THREE.CylinderGeometry(.033,.024,.071,12,1,true).translate(0,
 const cupMat = new THREE.MeshStandardMaterial({ color:0x9f6242, roughness:.9,side:THREE.DoubleSide });
 const current = new THREE.Vector3(), target = new THREE.Vector3(), pole = new THREE.Vector3();
 const q = new THREE.Quaternion(), pq = new THREE.Quaternion();
+const wristGoal = new THREE.Vector3(), fingers = new THREE.Vector3(), palm = new THREE.Vector3();
+const upper = new THREE.Vector3(), lower = new THREE.Vector3();
 const want = new THREE.Vector3(), fwdV = new THREE.Vector3(), leftV = new THREE.Vector3();
 const EASE = (v) => THREE.MathUtils.smoothstep(v, 0, 1);
 export const PUNCH_CONTACT = 0.195;
@@ -55,6 +57,34 @@ export class Avatar {
   handTo(side, point, influence = 1) {
     pole.set(side === 'Left' ? .45 : -.45, -.92, -.18).applyAxisAngle(Y, this.root.rotation.y);
     reach(this.bones[`${side}Arm`], this.bones[`${side}ForeArm`], this.bones[`${side}Hand`], point, pole, influence);
+  }
+
+  contactHand(side, handle, outside, influence = 1) {
+    const arm=this.bones[side+'Arm'], fore=this.bones[side+'ForeArm'], hand=this.bones[side+'Hand'];
+    if (!arm || !fore || !hand || influence<=0) return Infinity;
+    const digit=this.bones[side+'HandMiddle1'] || this.bones[side+'HandIndex1'];
+    hand.getWorldPosition(current);
+    const palmLength=digit ? THREE.MathUtils.clamp(digit.getWorldPosition(palm).distanceTo(current)*.68,.035,.075) : .056;
+    fingers.set(0,-1,0).addScaledVector(outside,-.14).normalize();
+    wristGoal.copy(handle).addScaledVector(outside,.032).addScaledVector(fingers,-palmLength);
+    pole.copy(outside).multiplyScalar(.38).addScaledVector(Y,-.91);
+    reach(arm,fore,hand,wristGoal,pole,influence);
+    hand.getWorldPosition(current);
+    if (digit) {
+      digit.getWorldPosition(palm).sub(current).normalize();
+      hand.getWorldQuaternion(pq);
+      q.setFromUnitVectors(palm,fingers).multiply(pq);
+      hand.parent.getWorldQuaternion(pq);
+      hand.quaternion.slerp(pq.invert().multiply(q),influence);
+      hand.updateMatrixWorld(true);
+      digit.getWorldPosition(palm).sub(current).normalize().multiplyScalar(palmLength).add(current);
+    } else palm.copy(current).addScaledVector(fingers,palmLength);
+    this.doorContact = { side, target:(this.doorContact?.target || new THREE.Vector3()).copy(wristGoal),
+      actual:(this.doorContact?.actual || new THREE.Vector3()).copy(current),
+      palm:(this.doorContact?.palm || new THREE.Vector3()).copy(palm), error:current.distanceTo(wristGoal), weight:influence };
+    arm.getWorldPosition(upper); fore.getWorldPosition(lower);
+    this.doorContact.reach = upper.distanceTo(lower)+lower.distanceTo(current);
+    return this.doorContact.error;
   }
 
   footTo(index, point, influence = 1) {
