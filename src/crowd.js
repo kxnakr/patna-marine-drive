@@ -407,7 +407,7 @@ export class Crowd {
   blockedStrike(x0, z0, x1, z1, y, vehicles) {
     for (let i = 1; i < 5; i++) {
       const x = THREE.MathUtils.lerp(x0, x1, i / 5), z = THREE.MathUtils.lerp(z0, z1, i / 5);
-      if (this.world.near(z).some((wall) => circleOBB(x, z, 0.13, wall))) return true;
+      if (this.world.near(z).some((wall) => circleOBB(x, z, 0.13, wall, undefined, y))) return true;
       for (const v of vehicles) {
         if (Math.abs(v.y - y) > 1 || Math.abs(v.x - x) > v.dims.L || Math.abs(v.z - z) > v.dims.L) continue;
         if (circleOBB(x, z, 0.13, vehicleBox(v, this._box ||= {}))) return true;
@@ -483,10 +483,10 @@ export class Crowd {
       // speeding vehicles: jump clear, or get knocked down if too late
       p.seeCar = null;
       for (const th of threats) {
-        if (!th.fast) continue;
+        if (!th.fast || Math.abs(p.y - (th.y ?? 0)) > 1.4) continue;
         if (th.spd > 6 && Math.abs(th.x - p.x) < 14 && Math.abs(th.z - p.z) < 14) p.seeCar = th;
         const dx = p.x - th.x, dz = p.z - th.z, d2 = dx * dx + dz * dz;
-        if (d2 > 24 || Math.abs(p.y - (th.y ?? 0)) > 1.4 || p.mode === 'down' || p.mode === 'getup') continue;
+        if (d2 > 24 || p.mode === 'down' || p.mode === 'getup') continue;
         if (th.vx !== undefined) {
           const speed = Math.max(1, Math.hypot(th.vx, th.vz)), ahead = (dx * th.vx + dz * th.vz) / speed;
           const side = Math.abs(dx * th.vz - dz * th.vx) / speed;
@@ -655,7 +655,7 @@ export class Crowd {
       const pad = Math.max(0.37, 0.46 * p.s);
       const walls = W.near(p.z);
       const push = this._push ||= {};
-      const hard = (x, z) => walls.some((wall) => circleOBB(x, z, pad, wall, push));
+      const hard = (x, z) => walls.some((wall) => circleOBB(x, z, pad, wall, push, p.y));
       if (p.attention) {
         const notice = p.attention;
         if (t > notice.until) p.attention = null;
@@ -718,13 +718,14 @@ export class Crowd {
       if (p.mode !== 'sit') {
         if (p.x !== beforeX || p.z !== beforeZ) {
           for (const wall of walls) {
-            const hit = circleOBB(p.x, p.z, pad, wall, push);
+            const hit = circleOBB(p.x, p.z, pad, wall, push, p.y);
             if (hit) { p.x += hit.x; p.z += hit.z; }
           }
         }
       }
       // Apply to every pose, including seated, staggered and fallen pedestrians.
-      const cars = [...traffic.near(p.x, p.z, 7), ...parked];
+      const cars = traffic.near(p.x, p.z, 7, this._collisionCars ||= []);
+      for (const car of parked) cars.push(car);
       if (separatePedestrian(p, cars, pad)) {
         p.spd *= 0.28;
         if (p.mode === 'sit') { p.mode = 'stand'; p.act = 'idle'; p.timer = 2; }

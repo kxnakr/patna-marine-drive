@@ -12,13 +12,14 @@ const ROOT = new URL('../', import.meta.url).href;
 const FLOW = new THREE.Vector2(0.06, 1).normalize();   // downstream, the Ganga runs west -> east past Patna
 
 let ripples = null;
-function rippleTexture(fallback) {
-  if (ripples) return ripples;
-  ripples = new THREE.TextureLoader().load(ROOT + 'assets/tex/water/ganga_ripples_nor.jpg');
-  ripples.wrapS = ripples.wrapT = THREE.RepeatWrapping;
-  ripples.anisotropy = 4;
-  ripples.colorSpace = THREE.NoColorSpace;
-  if (fallback?.image) { ripples.image = fallback.image; ripples.needsUpdate = true; }   // until the jpg is in
+export function rippleTexture(fallback) {
+  if (!ripples) {
+    ripples = new THREE.TextureLoader().load(ROOT + 'assets/tex/water/ganga_ripples_nor.jpg');
+    ripples.wrapS = ripples.wrapT = THREE.RepeatWrapping;
+    ripples.anisotropy = 4;
+    ripples.colorSpace = THREE.NoColorSpace;
+  }
+  if (!ripples.image && fallback?.image) { ripples.image = fallback.image; ripples.needsUpdate = true; }
   return ripples;
 }
 

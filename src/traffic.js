@@ -216,7 +216,7 @@ if (wc.w >= 0.) transformed = wR * (transformed - wc.xyz) + wc.xyz;`);
 }
 
 export class Traffic {
-  constructor(scene, perLane = 34, quality = {}, parking = []) {
+  constructor(scene, perLane = 34, quality = {}, parking = [], mapped = false) {
     this.quality = quality;
     this.scene = scene;
     this.parking = parking.filter((v) => v.variant);
@@ -336,7 +336,7 @@ export class Traffic {
     this.dens = 1;
     this.stats = { watchdog: 0, ghost: 0, dormant: 0, zones: 0 };
     this.byLane = this.paths.map(() => []);
-    this.buildZones();
+    if (!mapped) this.buildZones();
     // amber indicator blinks (front + rear corner on the signalling side)
     this.blinks = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.12, 0.1), new THREE.MeshBasicMaterial({ color: 0xffa020, toneMapped: false }), 192);
     this.blinks.frustumCulled = false; this.blinks.count = 0;
@@ -349,7 +349,7 @@ export class Traffic {
     scene.add(this.fogLamps);
     for (const v of this.vehicles) {
       v.active = false;
-      this.tryRespawn(v, null, []);
+      if (!mapped) this.tryRespawn(v, null, []);
     }
   }
 
@@ -390,13 +390,13 @@ export class Traffic {
     return group;
   }
 
-  near(x, z, radius) {
-    const found = [];
+  near(x, z, radius, found = []) {
+    found.length = 0;
     const x0 = Math.floor((x - radius) / CELL), x1 = Math.floor((x + radius) / CELL);
     const z0 = Math.floor((z - radius) / CELL), z1 = Math.floor((z + radius) / CELL);
     for (let i = x0; i <= x1; i++) for (let j = z0; j <= z1; j++) {
       const cell = this.cells.get(i * CELL_STRIDE + j);
-      if (cell) found.push(...cell);
+      if (cell) for (const vehicle of cell) found.push(vehicle);
     }
     return found;
   }
@@ -425,16 +425,20 @@ export class Traffic {
     const a = vehicleBox(v, this._a ||= {}), b = this._b ||= {};
     a.hw += margin * 0.25; a.hl += margin;
     const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
-    for (const other of this.near(v.x, v.z, 16)) {
+    const reach = a.hl + a.hw;
+    for (const other of moving && v.ghost > 0 ? [] : this.near(v.x, v.z, 16, this._roomNearby ||= [])) {
       if (other === v || !sameLevel(v.y, v.dims.H, other)) continue;
+      const dx = other.x - v.x, dz = other.z - v.z, radius = reach + (other.dims.W + other.dims.L) * 0.5;
+      if (Math.abs(dx) >= radius || Math.abs(dz) >= radius) continue;
       if (moving) {
-        if (v.ghost > 0) continue;
-        if ((other.x - v.x) * fx + (other.z - v.z) * fz < 0) continue;
+        if (dx * fx + dz * fz < 0) continue;
         if (Math.cos(other.yaw - v.yaw) < -0.3) continue;
       }
       if (boxesOverlap(a, vehicleBox(other, b))) return false;
     }
     for (const other of obstacles) {
+      const radius = reach + (other.dims ? (other.dims.L + other.dims.W) * 0.5 : other.r + 0.18);
+      if (Math.abs(v.x - other.x) >= radius || Math.abs(v.z - other.z) >= radius) continue;
       if (other.dims) {
         if (sameLevel(v.y, v.dims.H, other) && boxesOverlap(a, vehicleBox(other, b))) return false;
       } else if (Math.abs(other.y - v.y) < 1.9 && circleOBB(other.x, other.z, other.r + 0.18, a, b)) return false;
@@ -484,7 +488,9 @@ export class Traffic {
     });
     this.zones = P.map(() => []);
     for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
-      const pi = P[i], pj = P[j], hj = hashes[j], near = new Int32Array(pi.n).fill(-1);
+      const pi = P[i], pj = P[j];
+      if (pi.mainline && pj.mainline) continue; // Separate lanes already use normal following and lane changes.
+      const hj = hashes[j], near = new Int32Array(pi.n).fill(-1);
       let any = false;
       for (let k = 0; k < pi.n; k++) {
         const x = pi.x[k], z = pi.z[k], y = yAt(pi, k), cx = Math.floor(x / CS), cz = Math.floor(z / CS);
@@ -557,7 +563,7 @@ export class Traffic {
     }
     a.laneLead = lead; a.laneGap = gap;
     const fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
-    if (!(a.ghost > 0) && path.straight(a.s)) for (const b of this.near(a.x, a.z, 40)) {
+    if (!(a.ghost > 0) && path.straight(a.s)) for (const b of this.near(a.x, a.z, 40, this._leadNearby ||= [])) {
       if (b === a || b.lane === a.lane || !sameLevel(a.y, a.dims.H, b)) continue;
       const hd = Math.cos(b.yaw - a.yaw); if (hd < 0.5) continue;   // oncoming / crossing: not a lead
       const dx = b.x - a.x, dz = b.z - a.z; if (dx * dx + dz * dz > 1600) continue;
@@ -707,19 +713,20 @@ export class Traffic {
           if (Math.abs(v.lat) < 0.5 && (!onRing || v.plan.sq) && this.laneClear(v, v.plan.nl, obstacles, v.plan.sq)) { this.changeLane(v, v.plan.nl, ds); v.plan = null; }
           else if (v.plan.t < -2.5) { v.plan = null; v.sig = 0; }
         }
-      } else if (v.cool < 0 && Math.abs(v.lat) < 0.32 && !path.open && !(v.stopT > 0)) {
+      } else if (v.cool < 0 && Math.abs(v.lat) < 0.32 && (!path.open || path.mainline) && !(v.stopT > 0)) {
         // Stuck behind something that isn't moving (a parked car, an auto loading up, the player's car): edge out,
         // even on the chowk approach as long as the road is still straight there.
         const blocked = v.lead && v.leadKind !== 'zone' && leadV < 0.5 && v.gap < 14 && v.speed < 3 && path.straight(v.s, 40);
         const impulse = !onRing && v.pers > 1.07 && R() < dt * 0.026;   // aggressive drivers switch lanes just because
         const slowLead = !onRing && v.gap < 25 && v.lead && leadV < v.des * v.pers - 2;
-        const keepLeft = !onRing && v.lane === 0 && v.gap > 35 && R() < dt * (v.type === 'truck' || v.type === 'bus' ? 0.3 : 0.02);
+        const keepLeft = !onRing && (path.mainline ? v.lane % 2 === 0 : v.lane === 0) && v.gap > 35 && R() < dt * (v.type === 'truck' || v.type === 'bus' ? 0.3 : 0.02);
         if ((v.speed > 3 || blocked) && (impulse || blocked || slowLead || keepLeft)) {
           v.cool = 3 + R() * 3;
           const dirs = keepLeft && !blocked && !slowLead ? [1] : R() < 0.5 ? [-1, 1] : [1, -1];
           for (const d of dirs) {
-            const nl = v.lane + d; if (nl < 0 || nl >= C.LANE_X.length) continue;
-            if (v.type === 'auto' && nl === 0 && !blocked) continue;   // autos keep left unless something blocks them
+            const nl = v.lane + d;
+            if (path.mainline ? nl !== path.adjacent : nl < 0 || nl >= C.LANE_X.length) continue;
+            if (v.type === 'auto' && (path.mainline ? nl % 2 === 0 : nl === 0) && !blocked) continue;   // autos keep left unless something blocks them
             if (this.laneClear(v, nl, obstacles, blocked)) {
               v.plan = { nl, t: blocked ? 0.3 : 0.45 + R() * 0.9, sq: blocked };
               v.sig = v.indic || blocked ? d : 0;
@@ -810,6 +817,7 @@ export class Traffic {
     for (const [v, model] of this.details) {
       if (selected.includes(v)) continue;
       model.group.visible = false;
+      model.group.removeFromParent();
       let list = this.detailPool.get(v.variant);
       if (!list) this.detailPool.set(v.variant, list = []);
       if (list.length < 2) list.push(model); else model.dispose();
@@ -833,6 +841,7 @@ export class Traffic {
       if (this.detailLoads.has(v.variant)) continue;
       const model = this.detailPool.get(v.variant)?.pop()
         || new PlayerVehicle(this.scene, v.type, v.variant, { traffic: true });
+      if (!model.group.parent) this.scene.add(model.group);
       model.group.visible = true;
       this.details.set(v, model);
     }

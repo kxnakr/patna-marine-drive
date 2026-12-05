@@ -102,8 +102,8 @@ export function ensureSceneryRows(W) {
     last.set(Infinity, 0, Infinity);
   };
   const up0 = W.updateScenery;
-  W.updateScenery = (camera) => {
-    up0(camera);
+  W.updateScenery = (camera, dt) => {
+    up0(camera, dt);
     if (camera.position.distanceToSquared(last) < 4 && Math.abs(camera.quaternion.dot(lastQ)) > 0.9998) return;
     last.copy(camera.position); lastQ.copy(camera.quaternion);
     camera.updateMatrixWorld();
@@ -258,7 +258,7 @@ export function buildPromenade(scene, W, quality = {}) {
   const meshes = T.meshes({ deck: deckMat, stone: stoneMat, rail: railMat, post: postMat }, { shadow: { post: true, stone: true } });
   for (const m of meshes) { scene.add(m); stream.add(m, m.material === railMat || m.material === postMat ? 900 : 1600); }
   const up0 = W.updateScenery;
-  W.updateScenery = (camera) => { up0(camera); stream.update(camera.position); };
+  W.updateScenery = (camera, dt) => { up0(camera, dt); stream.update(camera.position); };
   stream.update(new THREE.Vector3(eb.x[0], 0, eb.z[0]), true);
 
   // ---- furniture: ornamental lamps, benches, planters ----

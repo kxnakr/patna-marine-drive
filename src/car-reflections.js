@@ -8,7 +8,7 @@ export class CarReflections {
     this.renderer = renderer;
     this.rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: false });
     this.cam = new THREE.CubeCamera(0.4, 260, this.rt);
-    this.face = 0; this.tick = 0; this.ready = false; this.car = null; this.mats = [];
+    this.face = 0; this.cooldown = 0; this.ready = false; this.car = null; this.mats = [];
     this.origin = new THREE.Vector3();
     this.lastEnvironment = null;
   }
@@ -17,7 +17,7 @@ export class CarReflections {
   attach(car) {
     if (this.car === car) return;
     this.detach();
-    this.car = car; this.ready = false; this.face = this.tick = 0; this.lastEnvironment = null;
+    this.car = car; this.ready = false; this.face = this.cooldown = 0; this.lastEnvironment = null;
     // lamp materials are driven live by PlayerVehicle.render(): leave them shared
     const own = new Map(), live = new Set([car.headMat, car.tailMat, car.beamMat]);
     car.group.traverse((o) => {
@@ -52,14 +52,16 @@ export class CarReflections {
 
   // Keep one capture origin for all six faces so moving reflections do not tear at the seams.
   // A parked car reuses its probe until the time of day changes.
-  update(scene) {
+  update(scene, dt = 1 / 60) {
     const car = this.car;
     if (!car) return;
     if (!this.face && this.ready && this.lastEnvironment === scene.environment) {
       const dx=car.x-this.origin.x, dy=car.y+.95-this.origin.y, dz=car.z-this.origin.z;
       if (dx*dx+dy*dy+dz*dz<22*22) return;
     }
-    if (this.tick++ % 3 !== 0) return;
+    this.cooldown = Math.max(0, this.cooldown - dt);
+    if (this.cooldown > 1e-6) return;
+    this.cooldown = 1 / 20;
     const r = this.renderer, cam = this.cam;
     if (!this.face) {
       this.origin.set(car.x,car.y+.95,car.z);
@@ -67,15 +69,21 @@ export class CarReflections {
       cam.updateMatrixWorld();
       this.lastEnvironment = scene.environment;
     }
-    const shadowAuto = r.shadowMap.autoUpdate, xr = r.xr.enabled;
+    const shadowAuto = r.shadowMap.autoUpdate, shadowDirty = r.shadowMap.needsUpdate, xr = r.xr.enabled;
     const hidden = car.group.visible, target = r.getRenderTarget();
-    r.shadowMap.autoUpdate = false; r.xr.enabled = false;
+    r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = false; r.xr.enabled = false;
     car.group.visible = false;
     if (cam.coordinateSystem !== r.coordinateSystem) { cam.coordinateSystem = r.coordinateSystem; cam.updateCoordinateSystem(); }
-    r.setRenderTarget(this.rt,this.face);
-    r.render(scene,cam.children[this.face]);
-    r.setRenderTarget(target);
-    car.group.visible = hidden; r.shadowMap.autoUpdate = shadowAuto; r.xr.enabled = xr;
+    try {
+      r.setRenderTarget(this.rt, this.face);
+      r.render(scene, cam.children[this.face]);
+    } finally {
+      r.setRenderTarget(target);
+      car.group.visible = hidden;
+      r.shadowMap.autoUpdate = shadowAuto;
+      r.shadowMap.needsUpdate = shadowDirty;
+      r.xr.enabled = xr;
+    }
     this.face = (this.face+1)%6;
     if (this.face) return;
     this.rt.texture.needsPMREMUpdate = true;

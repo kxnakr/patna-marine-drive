@@ -63,7 +63,12 @@ export class Tiles {
 // is left to three.js). Cheap enough to run every few frames.
 export class Streamer {
   constructor() { this.items = []; this.last = new THREE.Vector3(1e9, 0, 1e9); }
-  add(mesh, range) { mesh.geometry.computeBoundingSphere(); this.items.push({ mesh, range, c: mesh.geometry.boundingSphere.center, r: mesh.geometry.boundingSphere.radius }); }
+  add(mesh, range) {
+    const geometry = mesh.geometry;
+    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+    const { center: c, radius: r } = geometry.boundingSphere;
+    this.items.push({ mesh, range, c, r });
+  }
   update(cam, force = false) {
     if (!force && cam.distanceToSquared(this.last) < 100) return;
     this.last.copy(cam);

@@ -41,6 +41,13 @@ export function screenEffects(renderer, compact, force, options = {}) {
         vec4 p=inverseProjection*vec4(uv*2.-1.,d*2.-1.,1.);
         return p.xyz/p.w;
       }
+      // For this perspective camera, clip x/y do not contribute to the
+      // view-space depth. The ray only needs a scalar depth at each sample.
+      float viewDepth(float depthValue){
+        float z=depthValue*2.-1.;
+        return (inverseProjection[2][2]*z+inverseProjection[3][2])/
+               (inverseProjection[2][3]*z+inverseProjection[3][3]);
+      }
       vec3 reflectionRay(vec3 p,vec3 normal,out float amount){
         vec3 ray=reflect(normalize(p),normal);
         float stepSize=.24+length(p)*.012;
@@ -54,7 +61,7 @@ export function screenEffects(renderer, compact, force, options = {}) {
           vec2 uv=clip.xy/clip.w*.5+.5;
           if(any(lessThan(uv,vec2(.01)))||any(greaterThan(uv,vec2(.99)))) break;
           float depthHere=texture2D(depth,uv).r;
-          float offset=r.z-viewAt(uv,depthHere).z;
+          float offset=r.z-viewDepth(depthHere);
           if(i>0 && offset<0. && prior>=0. && offset>-(stepSize*1.2+.12)){
             vec2 border=smoothstep(vec2(.014),vec2(.13),min(uv,1.-uv));
             amount=border.x*border.y*(1.-float(i)*.045);
@@ -80,12 +87,17 @@ export function screenEffects(renderer, compact, force, options = {}) {
             color*=mix(1.,ao,aoStrength*fade);
           }
           if(wet>.06 && dist<76.){
-            vec3 n=normalize(cross(dFdx(p),dFdy(p))+vec3(0.,0.,1e-10));
+            vec3 px=dFdx(p), py=dFdy(p);
+            vec3 n=normalize(cross(px,py)+vec3(0.,0.,1e-10));
             if(dot(n,p)>0.) n=-n;
-            float stable=1.-smoothstep(.08,.48,length(dFdx(p))+length(dFdy(p)));
-            vec3 wp=(inverseView*vec4(p,1.)).xyz, wn=mat3(inverseView)*n;
-            bool road=compact>.5 ? (abs(wp.y)<.09 && abs(wp.x)>1.5 && abs(wp.x)<12.55) : true;
-            if(road && wn.y>.90 && stable>.22){
+            float stable=1.-smoothstep(.08,.48,length(px)+length(py));
+            float up=dot(n,vec3(inverseView[0][1],inverseView[1][1],inverseView[2][1]));
+            bool road=true;
+            if(compact>.5){
+              vec2 wp=(inverseView*vec4(p,1.)).xy;
+              road=abs(wp.y)<.09 && abs(wp.x)>1.5 && abs(wp.x)<12.55;
+            }
+            if(road && up>.90 && stable>.22){
               float confidence;
               vec3 glossy=reflectionRay(p,n,confidence);
               float f=pow(1.-max(0.,dot(n,normalize(-p))),2.);

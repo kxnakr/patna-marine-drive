@@ -190,6 +190,11 @@ export function createFullMap({ real, world, scene, hud, getFocus, getPolice = (
     const flat = (c) => { const p = new Float32Array(c.x.length * 2); for (let i = 0; i < c.x.length; i++) { p[i * 2] = c.x[i]; p[i * 2 + 1] = c.z[i]; } return p; };
     d.jp = [flat(road.eb), flat(road.wb)];
     d.links = road.links.map((l) => ({ p: Float32Array.from(l.p), w: Math.max(6, (l.lanes || 1) * 3.5 + 1) }));
+    d.linkWidths = new Map();
+    for (const link of d.links) {
+      if (!d.linkWidths.has(link.w)) d.linkWidths.set(link.w, []);
+      d.linkWidths.get(link.w).push(link.p);
+    }
     d.bridges = osm.bridges.map((b) => ({ p: Float32Array.from(b.p), k: b.k, n: b.n || '', w: Math.max(8, (b.lanes || 2) * 3.5 + 3), metro: /red line|metro/i.test(b.n || '') }));
     d.center = centreline(road);
     d.landCanvas = landImage(L, d, osm.buildings);
@@ -399,9 +404,13 @@ export function createFullMap({ real, world, scene, hud, getFocus, getPolice = (
   }
   function drawJP(c, mpp, lvl, line) {
     for (const pass of [0, 1]) {
-      c.beginPath(); for (const l of D.links) line(l.p);
-      const lw = Math.max([0, 1.6, 2.4][lvl], 7 / mpp);
-      if (lw) { c.lineWidth = (pass ? lw : lw + 2) * mpp; c.strokeStyle = pass ? PAL.link : PAL.jpCase; c.stroke(); }
+      c.strokeStyle = pass ? PAL.link : PAL.jpCase;
+      for (const [metres, paths] of D.linkWidths) {
+        const width = Math.max([0, 1.6, 2.4][lvl] * mpp, metres);
+        c.beginPath();
+        for (const path of paths) line(path);
+        c.lineWidth = width + (pass ? 0 : 2 * mpp); c.stroke();
+      }
     }
     for (const pass of [0, 1]) {
       const wpx = Math.max([2.4, 3.4, 4.2][lvl], 11 / mpp);

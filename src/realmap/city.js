@@ -46,6 +46,7 @@ export function decodeStreets(list) {
 export function buildStreets(streets, T, groundAt) {
   const col = new THREE.Color();
   for (const s of streets) {
+    if (s.br) continue; // Elevated ways are built by the bridge renderer.
     const w = STREET_W[s.cls] / 2;
     col.setHex(s.cls <= 1 ? 0x4a4b4e : s.cls <= 3 ? 0x5c5b58 : 0x6d6a63);
     for (let i = 0; i + 1 < s.pts.length; i++) {

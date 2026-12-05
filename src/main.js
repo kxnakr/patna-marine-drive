@@ -37,7 +37,25 @@ const profile = Q.get('q');
 const quality = { high: profile !== 'balanced' && profile !== 'low', low: profile === 'low', ultra: profile === 'ultra' };
 const requestedTraffic = Number(Q.get('traffic') ?? (REAL ? (quality.low ? 70 : 120) : quality.low ? 38 : 62));
 const perLane = Number.isFinite(requestedTraffic) ? Math.max(0, Math.min(144, Math.round(requestedTraffic))) : 58;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: Q.has('capture') });
+function startupFailed(error) {
+  const loading = document.getElementById('loading');
+  if (loading) {
+    loading.dataset.failed = 'true';
+    const panel = document.createElement('div');
+    const message = document.createElement('p'), retry = document.createElement('button');
+    message.textContent = 'Couldn’t load Ganga Path.';
+    retry.type = 'button'; retry.textContent = 'Retry';
+    retry.addEventListener('click', () => location.reload(), { once: true });
+    panel.append(message, retry); loading.replaceChildren(panel);
+  }
+  throw error;
+}
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: Q.has('capture') });
+} catch (error) {
+  startupFailed(error);
+}
 // A pixel budget keeps the same preset usable across laptop and external displays.
 function pixelLimit() {
   const pixels = quality.ultra ? 11000000 : quality.low ? 1800000 : quality.high ? 4500000 : 2900000;
@@ -58,9 +76,13 @@ const camera = new THREE.PerspectiveCamera(56, innerWidth / innerHeight, 0.38, 6
 addEventListener('resize', () => { renderScale = pixelLimit(); renderer.setPixelRatio(renderScale); renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
 // ---------- sky, env, lights ----------
-const [{ sky, uniforms: skyU }, lighting] = await Promise.all([
-  makeSky(), loadSkyLighting(), loadAll(renderer, quality),
-]);
+const mapSource = REAL ? import('./realmap/index.js').then(async module => ({
+  build: module.buildRealWorld,
+  osm: await module.loadRealMap(),
+})) : null;
+const [{ sky, uniforms: skyU }, lighting, realmap] = await Promise.all([
+  makeSky(), loadSkyLighting(), mapSource, loadAll(renderer, quality, Q.get('car')),
+]).catch(startupFailed);
 scene.add(sky);
 // rx-light: the day IBL is baked from the visible sky and a sunlit dusty ground
 lighting.day = bakeDayEnvironment(renderer, sky, skyU, new THREE.Color(0.34, 0.30, 0.25));
@@ -80,8 +102,7 @@ sun.shadow.bias = -0.00012; sun.shadow.normalBias = 0.04;
 scene.add(sun, sun.target);
 scene.fog = new THREE.FogExp2(0x0b1018, 0.002);
 
-const realmap = REAL ? await import('./realmap/index.js') : null;
-const world = REAL ? await realmap.buildRealWorld(scene, quality, { infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1', sky: skyU }) : buildWorld(scene, quality, skyU);
+const world = REAL ? await realmap.build(scene, quality, { osm: realmap.osm, infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1', sky: skyU }).catch(startupFailed) : buildWorld(scene, quality, skyU);
 const weather = createWeather(scene,quality);
 // rx-light: the grade runs on every preset except low; GTAO is half-res on high, full on ultra,
 // off on balanced/low. ?ao=0|1 overrides, P toggles it in game.
@@ -103,7 +124,7 @@ function updateLampLights(fx, fz) {
     l.intensity = lampN * 55 * e[0][3] * Math.min(1, Math.max(0, 1.4 - Math.sqrt(e[1]) / 80));
   }
 }
-const traffic = new Traffic(scene, perLane, quality, world.parked);
+const traffic = new Traffic(scene, perLane, quality, world.parked, REAL);
 if (REAL) (await import('./realmap/traffic-bridge.js')).adoptTraffic(traffic, world);
 // the crowd and roadside life: real-map placement in src/realmap/life.js, compressed world as before
 const realLife = REAL ? (await import('./realmap/life.js')).realLife(scene, world, quality) : null;
@@ -116,7 +137,10 @@ traffic.warmModel = async (model) => {
   const maps = new Set();
   model.traverse(object => {
     if (!object.isMesh) return;
-    for (const texture of Object.values(object.material)) if (texture?.isTexture) maps.add(texture);
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of materials) {
+      for (const texture of Object.values(material)) if (texture?.isTexture) maps.add(texture);
+    }
   });
   await renderer.compileAsync(model, camera, scene);
   let start = performance.now();
@@ -268,7 +292,9 @@ car.x = C.LANE_X[1] + 3.1;   // parked on the paved shoulder, not blocking the k
 car.z = Number.isFinite(requestedZ) ? requestedZ : defaultZ;
 car.yaw = 0;
 if (REAL) Object.assign(car, world.spawn(Q));
-car.setDriven(true); parked.push(car);
+car.setDriven(true);
+car.render(0, traffic.lights ?? traffic.night);
+parked.push(car);
 const walker = new Walker(scene);
 let mode = 'car';
 const fullmap = createFullMap({ real: REAL, world, scene, hud, getFocus: () => mode === 'car' ? car : walker, getPolice: () => police?.active ?? [],
@@ -389,7 +415,7 @@ function updateCamera(dt) {
     const shoulder = mode === 'car' && m === 0 ? .72 * camS.zoom : 0;
     const footRise=mode==='foot' && !inTransfer ? Math.sin(walker.phase*4*Math.PI)*Math.min(.027,spd*.009)*motionAmount : 0;
     v3.set(px - fx * dist + fz * shoulder, py + h + footRise, pz - fz * dist - fx * shoulder);
-    const gh = world.heightAt(v3.x, v3.z) + 0.5;
+    const gh = world.heightAt(v3.x, v3.z, py) + 0.5;
     camS.gh = camS.gh === undefined ? gh : camS.gh + (gh - camS.gh) * Math.min(1, dt * 4);
     if (v3.y < camS.gh) v3.y = camS.gh;
     if (!camS.init) { camS.pos.copy(v3); camS.init = true; }
@@ -427,7 +453,7 @@ function updateCamera(dt) {
     camera.lookAt(look);
     fov = 68 + motionAmount * Math.min(12, spd * 0.2);
   } else if (m === 3) {
-    const digha = THREE.MathUtils.smoothstep(-pz, 1230, 1385) * THREE.MathUtils.smoothstep(fz, 0.3, 0.95);
+    const digha = REAL ? 0 : THREE.MathUtils.smoothstep(-pz, 1230, 1385) * THREE.MathUtils.smoothstep(fz, 0.3, 0.95);
     const distance = 78 + digha * 158;
     const angle = yaw - 0.39 - digha * 0.065;
     v3.set(px - Math.sin(angle) * distance, py + 56 + digha * 43 + camS.uPitch * 32, pz - Math.cos(angle) * distance);
@@ -441,8 +467,18 @@ function updateCamera(dt) {
   } else {
     const c = camS.cine;
     if (!c || Math.hypot(c.x - px, c.z - pz) > 95 || c.t > 9) {
-      const dir = Math.cos(car.yaw) >= 0 ? 1 : -1, side = [16.5, -14.5, 0, 21][(Math.random() * 4) | 0];
-      camS.cine = { x: side, y: side === 0 ? 10 : side === 21 ? 2.2 : 1.4, z: pz + dir * (50 + Math.random() * 30), t: 0 };
+      const side = [16.5, -14.5, 0, 21][(Math.random() * 4) | 0];
+      const ahead = 50 + Math.random() * 30;
+      const height = side === 0 ? 10 : side === 21 ? 2.2 : 1.4;
+      if (REAL) {
+        const heading = tgt.yaw, tx = Math.sin(heading), tz = Math.cos(heading);
+        const x = px + tx * ahead + tz * side, z = pz + tz * ahead - tx * side;
+        const base = world.heightAt(x, z, py);
+        camS.cine = { x, y: Math.max(base, py - 2) + height, z, t: 0 };
+      } else {
+        const dir = Math.cos(car.yaw) >= 0 ? 1 : -1;
+        camS.cine = { x: side, y: height, z: pz + dir * ahead, t: 0 };
+      }
     }
     camS.cine.t += dt;
     camera.position.set(camS.cine.x, camS.cine.y, camS.cine.z);
@@ -677,7 +713,8 @@ function step(dt, draw = true) {
   if (mode === 'foot') obstacles.push(walker);
   const focus = mode === 'car' ? car : walker;
   for (const person of crowd.people) {
-    if (Math.abs(person.z - focus.z) > 75 || Math.abs(person.x - focus.x) > 38 || Math.abs(person.x) > 13.4) continue;
+    if (Math.abs(person.z - focus.z) > 75 || Math.abs(person.x - focus.x) > 38) continue;
+    if (REAL ? !world.trafficSurfaceAt(person.x, person.z, person.y) : Math.abs(person.x) > 13.4) continue;
     obstacles.push({ x: person.x, y: person.y, z: person.z, r: 0.5, speed: 0 });
   }
   traffic.update(dt, obstacles, focus);
@@ -701,7 +738,10 @@ function step(dt, draw = true) {
 
   const threats = [{ x: car.x, y: car.y, z: car.z, width: car.dims.W, fast: car.speed > 2, spd: Math.abs(car.speed), vx: car.vx || 0, vz: car.vz || 0, player: mode === 'car' }];
   life.threats(threats);
-  for (const v of traffic.near(focus.x, focus.z, 105)) if (Math.abs(v.x) > 9 && Math.abs(v.y) < 3) threats.push({ x: v.x, y: v.y, z: v.z, width: v.dims.W, fast: v.speed > 2, spd: v.speed, vx: Math.sin(v.yaw) * v.speed, vz: Math.cos(v.yaw) * v.speed });
+  for (const v of traffic.near(focus.x, focus.z, 105)) {
+    if (!REAL && (Math.abs(v.x) <= 9 || Math.abs(v.y) >= 3)) continue;
+    threats.push({ x: v.x, y: v.y, z: v.z, width: v.dims.W, fast: v.speed > 2, spd: v.speed, vx: Math.sin(v.yaw) * v.speed, vz: Math.cos(v.yaw) * v.speed });
+  }
   updateCamera(dt);
   const ev = crowd.update(t, dt, threats, focus, mode === 'foot' && !wasted && !interactions.active ? walker : null, traffic, solidCars, camera);
   for (const e of ev) {
@@ -732,11 +772,7 @@ function step(dt, draw = true) {
     sound.siren(police.nearest,focus,camS.yaw,t);
   }
   world.update(t, dt);
-  traffic.writeMatrices();
   if (lampN > 0.05 || lampLights[0].intensity > 0) updateLampLights(focus.x, focus.z);
-  world.treeFocus(camera.position.x, camera.position.z);
-  world.updateScenery(camera);
-  updateContacts?.(camera,crowd.pool.active,mode==='foot' ? walker : null);
 
   // HUD
   hud.tick(dt);
@@ -764,16 +800,25 @@ function step(dt, draw = true) {
   if (sound.on) sound.ambience(focus, camS.yaw + camS.uYaw, mode === 'car', world.vendorSteam || [],
     traffic.near(focus.x,focus.z,95));
   sound.envUpdate(dt, camera, envAudio(focus));   // env-audio: rain, thunder, wind, birds, river, traffic, crowd
-  if (carProbe && mode==='car') { carProbe.attach(car); carProbe.update(scene); }
   if (t >= shadowAt) {
     renderer.shadowMap.needsUpdate = true;
     shadowAt = t + (quality.low ? 1/30 : 1/60) - .001;
   }
   if (inspector.enabled) inspector.update(performance.now()-cpuStart);
-  if (draw) drawFrame();
+  if (draw) drawFrame(dt);
 }
-function drawFrame() {
+let presentedTime = 0;
+function drawFrame(dt = t - presentedTime) {
   if (fullmap.open) return;
+  presentedTime = t;
+  traffic.writeMatrices();
+  world.treeFocus(camera.position.x, camera.position.z);
+  world.updateScenery(camera, dt);
+  updateContacts?.(camera, crowd.pool.active, mode === 'foot' ? walker : null);
+  if (carProbe && mode === 'car' && dt > 0) {
+    carProbe.attach(car);
+    carProbe.update(scene, dt);
+  }
   inspector.renderStart();
   if (post) post(scene,camera,weather.wetness,quality.budget);
   else renderer.render(scene,camera);
@@ -851,7 +896,9 @@ if (Q.has('capture')) {
 } else {
   // Resolve and upload the first visible frame while the loading screen is still up.
   updateCamera(.016);
-  await renderer.compileAsync(scene, camera);
+  world.treeFocus(camera.position.x, camera.position.z);
+  world.updateScenery(camera, 0);
+  await renderer.compileAsync(scene, camera).catch(startupFailed);
   step(1 / 60);
   await new Promise(resolve => requestAnimationFrame(resolve));
   last = performance.now();

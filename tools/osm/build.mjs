@@ -461,3 +461,8 @@ console.log('streets   ', write('streets.json', { meta, fmt: '[class, bridge, [d
 console.log('poi       ', write('poi.json', { meta, pois, ghats, places }), `${pois.length} pois, ${ghats.length} ghats, ${places.length} places`);
 console.log('bridges   ', write('bridges.json', { meta, bridges }), bridges.map((b) => b.n || b.k).join(', '));
 console.log('land      ', write('land.json', { meta, ...LAND, w: NZ, h: NX, rows: 'png row 0 = north edge (x1); column 0 = z0', classes: ['city', 'water', 'sand', 'wild', 'park', 'pitch', 'farm', 'campus', 'cemetery'] }), JSON.stringify(counts));
+
+// Include raw node connectivity when the complete road, bridge and street layers are present.
+if (['roads', 'bridges', 'streets'].every(name => fs.existsSync(path.join(CACHE, name + '.json')))) {
+  await import('./topology.mjs');
+}

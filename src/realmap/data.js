@@ -46,6 +46,19 @@ export class Carriageway {
       this.tx[i] = dx / L; this.tz[i] = dz / L;
     }
   }
+  terminalGrade(end, height, run) {
+    this.y = Float64Array.from(this.s, s => {
+      const distance = end ? this.len - s : s;
+      const t = Math.max(0, 1 - distance / run);
+      return height * t * t;
+    });
+  }
+  elevation(i, along = 0) {
+    if (!this.y) return 0;
+    const j = Math.max(0, Math.min(this.n - 1, i + Math.sign(along)));
+    const fraction = Math.min(1, Math.abs(along) / (Math.abs(this.s[j] - this.s[i]) || 1));
+    return this.y[i] + (this.y[j] - this.y[i]) * fraction;
+  }
   // outward = side away from `other`; gap = half distance between the centrelines
   pair(other, index) {
     let flips = 0;

@@ -14,6 +14,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:#05070b;color:#fff;fon
 canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 .hidden{display:none!important}
 #loading{position:fixed;inset:0;display:grid;place-items:center;font:700 14px var(--body);letter-spacing:.3em;color:#9aa;z-index:30;background:#05070b}
+#loading>div{text-align:center;letter-spacing:normal}
+#loading button{margin-top:10px;padding:9px 18px;border:1px solid #87979b;background:#172228;color:#f4f8f7;font:inherit;cursor:pointer}
+#loading button:focus-visible{outline:2px solid #f4f8f7;outline-offset:3px}
 
 #start{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;justify-content:flex-end;padding:6vh 6vw;cursor:pointer;
   background:linear-gradient(180deg,rgba(5,7,11,.15) 0%,rgba(5,7,11,.25) 45%,rgba(5,7,11,.92) 100%)}

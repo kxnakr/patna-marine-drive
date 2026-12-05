@@ -30,7 +30,10 @@ const generated = new GLTFLoader().setDRACOLoader(new DRACOLoader()
 const tl = new THREE.TextureLoader();
 export const A = { veh: {}, people: [], tex: {} };
 
-function progress(msg) { const el = document.getElementById('loading'); if (el) el.textContent = msg; }
+function progress(msg) {
+  const overlay = document.getElementById('loading');
+  if (overlay && overlay.dataset.failed !== 'true') overlay.textContent = msg;
+}
 
 // ---------- vehicles ----------
 // Per variant: geometry grouped by material (body + wheels merged, vehicle space), head/tail light geos,
@@ -304,19 +307,30 @@ function polishCar(node, hi = false) {
 }
 // Share original full-detail assets between player cars and nearby traffic.
 const _hiLoading = {};
+const highSource = (name) => ROOT + `assets/models/cars/hi/${name}.glb`;
 export const hasHighModel = (name) => HI.includes(name);
 export function loadHi(name) {
   if (!hasHighModel(name) || !A.veh[name]) return Promise.resolve();
-  return _hiLoading[name] ||= loader.loadAsync(ROOT + `assets/models/cars/hi/${name}.glb`).then((g) => {
+  return _hiLoading[name] ||= finishHighModel(name, loader.loadAsync(highSource(name)));
+}
+async function finishHighModel(name, pending) {
+  try {
+    const g = await pending;
     const h = g.scene.getObjectByName('veh_' + name) || g.scene, fx = CAR_FIX[name] || {};
     h.traverse((o) => { if (o.isMesh && fx[o.material.name]) Object.assign(o.material, fx[o.material.name]).userData.real = true; });
     h.updateMatrixWorld(true);
     polishCar(h, true);
     if (name === SCORPIO_S11) finishScorpioS11(h);
     A.veh[name].hi = h;
-  }).catch((e) => { delete _hiLoading[name]; console.warn('hi', name, e); });
+  } catch (e) { delete _hiLoading[name]; console.warn('hi', name, e); }
 }
-async function loadVehicles() {
+async function loadVehicles(quality, requested) {
+  const hero = requested && (CARS.includes(requested) || Object.values(VARIANTS).some(list => list.includes(requested))) ? requested : 'Fortuner';
+  // Start the original player model alongside the base traffic pack. Its materials
+  // are registered after the base model so both LODs still share the same variant.
+  const pendingHero = !quality.low && hasHighModel(hero) ? loader.loadAsync(highSource(hero)) : null;
+  pendingHero?.catch(() => {}); // The loader below owns fallback and reporting.
+
   const [g, ...cars] = await Promise.all([
     loader.loadAsync(ROOT + 'assets/models/traffic.glb'),
     ...CARS.map((n) => loader.loadAsync(ROOT + `assets/models/cars/${n}.glb`)),
@@ -333,8 +347,7 @@ async function loadVehicles() {
     if (CARS[i] === SCORPIO_S11) A.veh[SCORPIO_S11].paint = Z_BLACK;
   });
   // Traffic and parking request the original meshes as they approach the camera.
-  const query = new URLSearchParams(location.search);
-  if (query.get('q') !== 'low') await loadHi(A.veh[query.get('car')] ? query.get('car') : A.veh.Fortuner ? 'Fortuner' : SCORPIO_S11);
+  if (pendingHero) await (_hiLoading[hero] ||= finishHighModel(hero, pendingHero));
 }
 
 // ---------- people ----------
@@ -594,14 +607,14 @@ async function loadStreetKit(people) {
   }
 }
 
-export async function loadAll(renderer, quality = { high: true }) {
+export async function loadAll(renderer, quality = { high: true }, hero) {
   const roadside = loadTextures(Math.min(renderer.capabilities.getMaxAnisotropy(), quality.high ? 16 : quality.low ? 4 : 8));
   progress('LOADING PATNA…');
   const people = loadPeople();
   const shadows = loader.loadAsync(ROOT + 'assets/models/traffic-shadows.glb').then(({ scene }) => {
     A.shadows = new Map(scene.children.map(mesh => [mesh.name.slice(7), mesh.geometry]));
   });
-  await Promise.all([roadside, loadVehicles(), loadTrees(), loadStreetKit(people), shadows, loadRoadFonts() /* rx-road */, loadFacadePBR(quality) /* rx-houses */]);
+  await Promise.all([roadside, loadVehicles(quality, hero), loadTrees(), loadStreetKit(people), shadows, loadRoadFonts() /* rx-road */, loadFacadePBR(quality) /* rx-houses */]);
   progress('BUILDING GANGA PATH…');
   return A;
 }

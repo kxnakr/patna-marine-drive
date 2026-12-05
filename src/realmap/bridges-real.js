@@ -2,8 +2,8 @@
 //  - J.P. Setu (Digha–Sonpur): road on top of a steel truss with the railway inside it, the concrete approach from the
 //    Digha junction (at Ganga Path level) climbing over the Ganga Path, and a train running the rail line.
 //  - Mahatma Gandhi Setu (Gai Ghat–Hajipur): two carriageways, concrete approaches with wall piers, the rebuilt steel
-//    through-trusses over the river, and the Gai Ghat ramps between the Ganga Path and the Setu.
-//  - Atal Path (the Digha–AIIMS elevated corridor and the Atal Path flyover pieces) and the other city flyovers.
+//    through-trusses over the river. The nearby Gai Ghat ramp joins the Ganga Path and local roads.
+//  - AIIMS–Digha Elevated Road, Atal Path flyovers and other mapped crossings.
 // Every deck is a polyline with a height per vertex and a half width, the same shape as a decoded junction link
 // (links.js), so the world's LinkIndex answers heightAt / bounds for them: what you see is what you drive.
 // Frame: x = metres north, z = metres east, y up; deck/Ganga Path level y = 0, city ground y = -10.
@@ -11,8 +11,10 @@ import * as THREE from 'three';
 import { A, pbrTop } from '../assets.js';
 import * as TX from '../tex.js';
 import { Tiles } from './batch.js';
-import { GROUND, WATER_Y, CW_IN, CW_OUT, PARAPET } from './data.js';
-import { OpenLane, loopNearest, loopPoints, polyPoints } from './lanes.js';
+import { GROUND, WATER_Y, CW_IN, PARAPET } from './data.js';
+import { OpenLane, polyPoints } from './lanes.js';
+import { decodeLinks, LinkIndex } from './links.js';
+import { roadNetwork, sharesRoadNode } from './network.js';
 import * as RX from './road-look.js';   // [rx-road]
 import { buildHighwaySigns } from './highway-signs.js';   // [rx-road]
 
@@ -62,35 +64,41 @@ export function deckNearest(d, x, z) {
 // join bridge pieces that continue each other into chains
 function chains(list) {
   const pcs = list.map((b, k) => ({ k, b, p: poly(b.p), used: false })).filter((q) => q.b.k === 'road' && q.p.length > 1);
-  const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 6;
+  const near = (a, b, previous, next) => {
+    if (!previous || !next) return Math.hypot(a[0]-b[0],a[1]-b[1])<.35;
+    return previous===next;
+  };
   const dir = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; };
   const out = [];
   for (const q of pcs) {
     if (q.used) continue;
     q.used = true;
-    let p = q.p.slice(); const mem = [q];
+    let p = q.p.slice(), ends=q.b.ends||[]; const mem = [q];
     for (let grown = true; grown;) {
       grown = false;
       for (const r of pcs) {
         if (r.used) continue;
-        const cands = r.b.oneway ? [r.p] : [r.p, r.p.slice().reverse()];
-        for (const rp of cands) {
+        if(r.b.layer!==q.b.layer)continue;
+        const nodes=r.b.ends||[];
+        const cands = r.b.oneway ? [[r.p,nodes]] : [[r.p,nodes],[r.p.slice().reverse(),nodes.slice().reverse()]];
+        for (const [rp,re] of cands) {
           const e = p.length - 1;
-          if (near(p[e], rp[0])) {
+          if (near(p[e], rp[0], ends[1], re[0])) {
             const a = dir(p[e - 1], p[e]), b = dir(rp[0], rp[1]);
             if (a[0] * b[0] + a[1] * b[1] < 0.5) continue;
-            p = p.concat(rp.slice(1)); r.used = true; mem.push(r); grown = true; break;
+            p = p.concat(rp.slice(1)); ends=[ends[0],re[1]]; r.used = true; mem.push(r); grown = true; break;
           }
-          if (near(rp[rp.length - 1], p[0])) {
+          if (near(rp[rp.length - 1], p[0], re[1], ends[0])) {
             const a = dir(rp[rp.length - 2], rp[rp.length - 1]), b = dir(p[0], p[1]);
             if (a[0] * b[0] + a[1] * b[1] < 0.5) continue;
-            p = rp.concat(p.slice(1)); r.used = true; mem.push(r); grown = true; break;
+            p = rp.concat(p.slice(1)); ends=[re[0],ends[1]]; r.used = true; mem.push(r); grown = true; break;
           }
         }
       }
     }
     out.push({
-      p, members: mem.map((m) => m.k), name: mem.map((m) => m.b.n).find((n) => n) || '',
+      p, ends, ids:mem.map(m=>m.b.id), nodes:new Set(mem.flatMap(m=>m.b.nodes||[])),
+      grade:ends.map(id=>mem.map(m=>m.b.atGrade?.[m.b.ends?.indexOf(id)]).find(Boolean)||null), members: mem.map((m) => m.k), name: mem.map((m) => m.b.n).find((n) => n) || '',
       lanes: Math.max(...mem.map((m) => m.b.lanes || 2)), oneway: mem.every((m) => m.b.oneway), layer: Math.max(...mem.map((m) => m.b.layer || 1)),
     });
   }
@@ -132,7 +140,7 @@ function obox(B, x, z, tx, tz, ha, hc, y0, y1, col, taperBottom = 1) {
 }
 
 // =====================================================================
-export function buildRealBridges({ osm, index, cws, terrain, land, quality = {}, concMat, onNight, links = [] }) {
+export function buildRealBridges({ osm, index, cws, terrain, land, quality = {}, concMat, onNight, streets }) {
   const T = new Tiles(500);
   const tAt = (x, z) => terrain.at(x, z);
   const lamps = [];                       // { x, y, z, nx, nz } arm toward (nx, nz)
@@ -146,13 +154,6 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     const r = index.query(x, z, 30, -1, gpq);
     return !!r && r.u < PARAPET + pad && r.u > -r.c.gap[r.i] - 1;
   };
-  // the Ganga Path at deck level (not one of its own viaduct stretches) within `rad`
-  const gpLevel = (x, z, rad = 32) => {
-    const r = index.query(x, z, rad, -1, gpq); if (!r) return false;
-    for (let k = -3; k <= 3; k++) { const j = clamp(r.i + k, 0, r.c.n - 1); if (r.c.b[j] === 1) return false; }
-    return true;
-  };
-
   // ---------------------------------------------------------------- decks
   const raw = chains(osm.bridges);
   const decks = [];
@@ -167,7 +168,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       if (ok && a < 0) a = i;
       if (!ok && a >= 0) { if (i - 1 - a > best[1] - best[0]) best = [a, i - 1]; a = -1; }
     }
-    if (best[1] - best[0] < 4) continue;
+    if (best[1] <= best[0]) continue;
     const open = [best[0] > 0, best[1] < p.length - 1];
     p = p.slice(best[0], best[1] + 1);
     const len = cumul(p).at(-1);
@@ -175,18 +176,9 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     let kind = 'fly', crossS = null;
     for (const [x, z] of p) if (overGP(x, z, 0)) { crossS = ebS(x, z); break; }
     if (ch.layer >= 2 && len > 1200 && crossS !== null) kind = crossS < 4000 ? 'jp' : 'gs';
-    else if (/atal/i.test(ch.name)) kind = 'atal';
-    const d = { p, kind, name: ch.name, layer: ch.layer, lanes: ch.lanes, oneway: ch.oneway, open, members: ch.members, br: 1, ow: ch.oneway ? 1 : 0, id: 'osm-bridge-' + ch.members.join('-') };
+    else if (/atal|AIIMS–Digha/i.test(ch.name)) kind = 'atal';
+    const d = { p, kind, name: ch.name, layer: ch.layer, lanes: ch.lanes, oneway: ch.oneway, open, members: ch.members, ids:ch.ids, nodes:ch.nodes, grade:ch.grade, br: 1, ow: ch.oneway ? 1 : 0, id: 'osm-bridge-' + ch.members.join('-') };
     d.hwV = Math.max(1, ch.lanes) * 1.75 + (ch.oneway ? 1.0 : 1.5);
-    if (kind === 'jp') {
-      // the OSM bridge starts just past the Digha junction: lead it in from the junction slip-road node at grade
-      const s0 = p[0]; let bn = null, bd = 60;
-      for (const l of osm.road.links || []) for (const e of [[l.p[0], l.p[1]], [l.p[l.p.length - 2], l.p[l.p.length - 1]]]) {
-        const dd = Math.hypot(e[0] - s0[0], e[1] - s0[1]);
-        if (dd < bd && dd > 4 && gpLevel(e[0], e[1])) { bd = dd; bn = e; }
-      }
-      if (bn) d.p = resample([bn, ...p], STEP);
-    }
     decks.push(d);
   }
   const jp = decks.find((d) => d.kind === 'jp');
@@ -197,59 +189,23 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   for (const d of decks) if (d.kind === 'atal' && d.layer >= 2 && cumul(d.p).at(-1) > 2000) d.tag = d.p[0][0] > d.p.at(-1)[0] ? 'atalS' : 'atalN';
   if (jp) jp.tag = 'jp';
 
-  // ---------------------------------------------------------------- Gai Ghat ramps (Ganga Path <-> Gandhi Setu)
-  const gsN = decks.find((d) => d.tag === 'gsN'), gsS = decks.find((d) => d.tag === 'gsS');
-  const fin = (d) => { d.s = cumul(d.p); d.len = d.s.at(-1); d.step = d.len / (d.p.length - 1); return d; };
-  decks.forEach(fin);
-  const ramps = [];
-  if (gsN && gsS) {
-    const hwR = 4.3, u0 = CW_OUT + hwR - 2.6;
-    const cross = deckNearest(gsN, ...(() => { for (const [x, z] of gsN.p) if (overGP(x, z, 0)) return [x, z]; return gsN.p[0]; })());
-    const cS = (() => { for (let i = 0; i < gsS.p.length; i++) if (overGP(gsS.p[i][0], gsS.p[i][1], 0)) return gsS.s[i]; return gsS.len / 2; })();
-    const ci = index.query(gsN.p[Math.round(cross.s / gsN.step)][0], gsN.p[Math.round(cross.s / gsN.step)][1], 60, 0, {}).i;
-    const ebAt = (i, u) => ({ x: eb.x[i] + eb.nx[i] * u, z: eb.z[i] + eb.nz[i] * u, tx: eb.tx[i], tz: eb.tz[i] });
-    const hermite = (P0, T0, P1, T1, y0, y1, n = 90) => {
-      const Lc = Math.hypot(P1.x - P0.x, P1.z - P0.z), k = Lc * 0.6, out = [], ys = [];
-      for (let i = 0; i <= n; i++) {
-        const t = i / n, h00 = 2 * t ** 3 - 3 * t ** 2 + 1, h10 = t ** 3 - 2 * t ** 2 + t, h01 = -2 * t ** 3 + 3 * t ** 2, h11 = t ** 3 - t ** 2;
-        out.push([h00 * P0.x + h10 * k * T0[0] + h01 * P1.x + h11 * k * T1[0], h00 * P0.z + h10 * k * T0[1] + h01 * P1.z + h11 * k * T1[1]]);
-      }
-      const p = resample(out, STEP), s = cumul(p), Lr = s.at(-1);
-      for (const v of s) ys.push(y0 + (y1 - y0) * smooth(v / Lr));
-      return { p, y: ys };
-    };
-    const side = (d, s, x, z) => { const q = pointAt(d, s); return Math.sign((x - q.x) * -q.tz + (z - q.z) * q.tx) || 1; };   // + = left of travel
-    // on-ramp: eastbound (river-side) carriageway, before the Setu -> climbs beside the Ganga Path -> merges onto the northbound deck
-    {
-      const i0 = Math.max(4, ci - Math.round(430 / (eb.len / eb.n)));
-      const A0 = ebAt(i0, u0), sM = cross.s + 210, q = pointAt(gsN, sM);
-      const sg = side(gsN, sM, A0.x, A0.z), off = sg * (gsN.hwV + hwR - 2.4);
-      const B0 = { x: q.x - q.tz * off, z: q.z + q.tx * off };
-      const r = hermite(A0, [A0.tx, A0.tz], B0, [q.tx, q.tz], 0, 0);
-      const d = { p: r.p, kind: 'ramp', name: 'Gai Ghat ramp', hwV: hwR, oneway: true, ow: 1, br: 1, open: [false, false], id: 'gs-on', tag: 'gsOn', fixedY: true, merge: { deck: gsN, s0: sM - 70, s1: sM + 8, side: sg } };
-      fin(d); d.yEnd = () => pointAt(gsN, sM).y; d.gpSide = side(d, 0, eb.x[i0], eb.z[i0]); ramps.push(d);
-    }
-    // off-ramp: southbound deck, before the Ganga Path -> descends -> joins the eastbound carriageway after the Setu
-    {
-      const sP = cS - 210, q = pointAt(gsS, sP);
-      const i1 = Math.min(eb.n - 5, ci + Math.round(430 / (eb.len / eb.n)));
-      const B1 = ebAt(i1, u0);
-      const sg = side(gsS, sP, B1.x, B1.z), off = sg * (gsS.hwV + hwR - 2.4);
-      const A1 = { x: q.x - q.tz * off, z: q.z + q.tx * off };
-      const r = hermite(A1, [q.tx, q.tz], B1, [B1.tx, B1.tz], 0, 0);
-      const d = { p: r.p, kind: 'ramp', name: 'Gai Ghat ramp', hwV: hwR, oneway: true, ow: 1, br: 1, open: [false, false], id: 'gs-off', tag: 'gsOff', fixedY: true, merge: { deck: gsS, s0: sP - 8, s1: sP + 70, side: sg } };
-      fin(d); d.yStart = () => pointAt(gsS, sP).y; d.gpSide = side(d, d.len, eb.x[i1], eb.z[i1]); ramps.push(d);
-    }
+  for(const d of decks){
+    d.s=cumul(d.p);d.len=d.s.at(-1);d.step=d.len/(d.p.length-1);
   }
 
   // ---------------------------------------------------------------- height profiles
+  const mainHeight = (x, z) => {
+    const q = index.query(x, z, 25, -1, {});
+    return q ? q.c.elevation(q.i, q.along) : 0;
+  };
   const endY = (d, e) => {
     if (d.open[e]) return null;
     const [x, z] = e ? d.p.at(-1) : d.p[0];
-    if (gpLevel(x, z)) return 0;
+    if (d.grade[e]==='main') return mainHeight(x, z);
     const c = land.classAt(x, z);
     if (d.kind === 'jp' || d.kind === 'gs') { if (c === 1 || c === 2 || water(x, z)) return null; }
-    return tAt(x, z);
+    if(d.grade[e]==='ground')return tAt(x,z);
+    return (d.kind==='jp'||d.kind==='gs')&&d.p.length>250?tAt(x,z):null;
   };
   for (const d of decks) {
     const n = d.p.length, y = new Float64Array(n), G = d.kind === 'jp' || d.kind === 'gs' ? 0.04 : 0.06;
@@ -274,12 +230,26 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     }
     d.y = y;
   }
-  for (const d of ramps) {
-    const n = d.p.length, y0 = d.yStart ? d.yStart() : 0, y1 = d.yEnd ? d.yEnd() : 0;
-    d.y = Float64Array.from(d.s, (s) => y0 + (y1 - y0) * smooth(s / d.len));
-    decks.push(d);
+  for (const d of decks) {
+    d.hw = d.hwV - BAR - .05;
+    d.endConnected=d.grade.map(Boolean);
   }
-  for (const d of decks) d.hw = d.hwV - BAR - 0.05;   // drivable half width (inside the barriers)
+  const byNode=new Map();
+  for(const d of decks)for(const node of d.nodes){
+    if(!byNode.has(node))byNode.set(node,[]);
+    byNode.get(node).push(d);
+  }
+  const bridgeHeight=(x,z,node)=>{
+    let best=5,y=null;
+    for(const d of byNode.get(node)||[]){
+      const q=deckNearest(d,x,z);
+      if(q.d<best){best=q.d;y=pointAt(d,q.s).y;}
+    }
+    return y;
+  };
+  const links=decodeLinks(osm.road.links||[],tAt,bridgeHeight,mainHeight);
+  const linkIndex=new LinkIndex([...links,...decks]);
+  const network=roadNetwork(index,linkIndex,streets,tAt);
 
   // ---------------------------------------------------------------- materials
   const deckMat = RX.asphaltLook({ mode: 'deck', low: quality.low });   // [rx-road] markings drawn in the shader from uv + vertex colour
@@ -306,17 +276,10 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   };
 
   // ---------------------------------------------------------------- deck sweep
-  const barGap = (d, s, sg) => {
-    // a deck that starts / ends at a junction on the Ganga Path level: no barrier across the slip roads joining it
-    if (d.kind !== 'ramp' && ((s < 14 && !d.open[0] && Math.abs(d.y[0]) < 0.6) || (d.len - s < 14 && !d.open[1] && Math.abs(d.y.at(-1)) < 0.6))) return true;
-    // a Setu deck opens where a Gai Ghat ramp merges into / peels off it
-    for (const r of ramps) if (r.merge.deck === d && sg === r.merge.side && s > r.merge.s0 && s < r.merge.s1) return true;
-    if (d.kind === 'ramp') {
-      const atSetu = d.tag === 'gsOn' ? d.len - s < 70 : s < 70, atGP = d.tag === 'gsOn' ? s < 75 : d.len - s < 75;
-      if (atSetu && sg === -d.merge.side) return true;
-      if (atGP && sg === d.gpSide) return true;
-    }
-    return false;
+  const barGap = (d,s,side) => {
+    if((s<5&&d.endConnected[0])||(d.len-s<5&&d.endConnected[1]))return true;
+    const q=pointAt(d,s), x=q.x-q.tz*side*d.hwV,z=q.z+q.tx*side*d.hwV;
+    return linkIndex.levelAt(x,z,q.y,-.1,d,.55,l=>sharesRoadNode(l,d));
   };
   function sweep(d) {
     const F = frames(d), hw = d.hwV, n = F.length;
@@ -343,7 +306,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       // below the slab: ramp walls near the ground, a box girder on the approaches, nothing under a steel truss
       const ga = tAt(a.x, a.z), gb = tAt(b.x, b.z), clear = Math.min(a.y - ga, b.y - gb);
       const inTruss = truss && sm > truss[0] && sm < truss[1];
-      if (clear < 3.2) {
+      if (clear < 3.2 && network.check(mx, mz, hw, (ga + gb) / 2 + 0.1, (a.y + b.y) / 2 - 0.62, d)) {
         for (const sg of [-1, 1]) C.quad(at(a, sg * hw, -0.62), at(b, sg * hw, -0.62), atY(b, sg * hw, gb - 0.4), atY(a, sg * hw, ga - 0.4), latN(a, sg), null, cGird);
       } else if (!inTruss) {
         const gw = d.kind === 'jp' || d.kind === 'gs' ? 0.72 : 0.66, gb2 = d.kind === 'jp' ? 0.42 : 0.4, gd = d.kind === 'jp' ? -2.4 : -2.2;
@@ -360,7 +323,12 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       if (truss && f.s > truss[0] - 8 && f.s < truss[1] + 8) continue;
       const g = tAt(f.x, f.z), top = f.y - (d.kind === 'jp' ? 2.4 : 2.2);
       if (top - g < 2.2) continue;
-      if (overGP(f.x, f.z, 3)) continue;                         // spans over the Ganga Path
+      const capWidth = hw * (d.kind === 'gs' ? 0.95 : 0.82);
+      const cap = [-1, -0.5, 0, 0.5, 1].map(side => ({
+        x: f.x + f.lx * side * capWidth, z: f.z + f.lz * side * capWidth,
+        r: Math.hypot(1.4, capWidth * 0.25), bottom: top - 1, top,
+      }));
+      if(!network.support(f.x,f.z,d.kind==='gs'?Math.hypot(1.1,hw*.78):1.5,g-.5,top-1,d,cap))continue;
       const C = T.get(f.x, f.z, 'conc');
       if (d.kind === 'gs') {   // the old Setu: wall piers
         obox(C, f.x, f.z, f.tx, f.tz, 1.1, hw * 0.78, g - 0.5, top - 0.9, cPier);
@@ -372,16 +340,14 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       if (water(f.x, f.z)) prism(C, f.x, f.z, 2.4, WATER_Y - 1.5, WATER_Y + 0.7, cFoot, 12);
     }
     // lamps on the barriers, alternating sides
-    if (d.kind !== 'ramp' || d.len > 120) for (let s = 18, k = 0; s < d.len - 10; s += 38, k++) {
+    for (let s = 18, k = 0; s < d.len - 10; s += 38, k++) {
       const q = pointAt(d, s), sg = k % 2 ? 1 : -1;
       if (q.y - tAt(q.x, q.z) < 1.5 && d.kind !== 'jp') continue;
       if (barGap(d, s, sg)) continue;
-      lamps.push({ x: q.x - q.tz * sg * (hw - 0.2), y: q.y + 1.0, z: q.z + q.tx * sg * (hw - 0.2), nx: q.tz * sg, nz: -q.tx * sg });
-    }
-    // gore nose: yellow crash cushion and chevrons where a Gai Ghat ramp closes beside the Setu deck
-    if (d.kind === 'ramp') {
-      const e = d.tag === 'gsOn' ? d.len - 2 : 2, q = pointAt(d, e), B = T.get(q.x, q.z, 'conc'), sg = d.merge.side;
-      for (let k = 0; k < 4; k++) { const u = (hw - 1.0 - k * 1.7) * -sg; obox(B, q.x - q.tz * u, q.z + q.tx * u, q.tx, q.tz, 0.9, 0.8, q.y, q.y + 0.95, (k & 1) ? new THREE.Color(0x202020) : new THREE.Color(0xe8b818)); }
+      const x = q.x - q.tz * sg * (hw - 0.2), z = q.z + q.tx * sg * (hw - 0.2);
+      if (network.check(x, z, 0.2, q.y + 1.0, q.y + 10.1, d)) {
+        lamps.push({ x, y: q.y + 1.0, z, nx: q.tz * sg, nz: -q.tx * sg });
+      }
     }
     // barricade where the deck runs off the built map (and at a dead end in the air)
     for (const e of [0, 1]) if (d.open[e] || (d.kind === 'gs' && e === (d.tag === 'gsN' ? 1 : 0))) {
@@ -435,7 +401,8 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     // twin-column piers on well foundations at every truss support
     for (let k = 0; k <= NSP; k++) {
       const q = pointAt(jp, X0 + k * SPAN), g = tAt(q.x, q.z), top = YB - 1.9, C = T.get(q.x, q.z, 'conc');
-      if (overGP(q.x, q.z, 3)) continue;
+      const cap=[-1,1].map(side=>({x:q.x-q.tz*side*4.3,z:q.z+q.tx*side*4.3,r:1.8,bottom:g-.5,top}));
+      if(!network.support(q.x,q.z,1.8,top,top+1.6,jp,cap))continue;
       for (const u of [-4.3, 4.3]) prism(C, q.x - q.tz * u, q.z + q.tx * u, 1.6, g - 0.5, top, cPier, 12);
       obox(C, q.x, q.z, q.tx, q.tz, 1.8, 6.2, top, top + 1.6, cPier);
       if (water(q.x, q.z)) obox(C, q.x, q.z, q.tx, q.tz, 3.6, 7.6, WATER_Y - 1.5, WATER_Y + 1.0, cFoot);
@@ -472,7 +439,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       const S = T.get(ax, az, 'steel');
       for (const r of [-0.76, 0.76]) beam(S, P(ax, az, r, ya), P(bx, bz, r, yb), 0.1, cRail, 0.16);
       const g = tAt(ax, az);
-      if ((i / 3) % 5 === 0 && ya - 1.3 - g > 1.5 && !overGP(ax, az, 3)) obox(C, ax, az, (bx - ax) / Ls, (bz - az) / Ls, 0.8, 2.3, g - 0.4, ya - 1.3, cPier);
+      if ((i / 3) % 5 === 0 && ya - 1.3 - g > 1.5 && network.support(ax,az,2.5,g-.4,ya-1.3)) obox(C, ax, az, (bx - ax) / Ls, (bz - az) / Ls, 0.8, 2.3, g - 0.4, ya - 1.3, cPier);
     }
     // the train (WAP-7 style loco + LHB coaches), back and forth over the bridge
     const tr = buildTrain(rail, onNight); ticks.push(tr.tick); trainGroup = tr.group;
@@ -483,10 +450,8 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     const rr = riverRange(d);
     if (rr) {
       // the steel spans cover the river; the Gai Ghat ramp joins on the concrete approach, clear of them
-      const SSP = 121, m = ramps.find((r) => r.merge.deck === d)?.merge;
+      const SSP = 121;
       let a0 = rr[0] - 40, a1 = rr[1] + 40;
-      if (m && d.tag === 'gsN') a0 = Math.max(a0, m.s1 + 25);
-      if (m && d.tag === 'gsS') a1 = Math.min(a1, m.s0 - 25);
       const NS = Math.max(1, Math.round((a1 - a0) / SSP));
       d.truss = d.tag === 'gsS' ? [Math.max(2, a1 - NS * SSP), a1] : [a0, Math.min(d.len - 2, a0 + NS * SSP)];
     }
@@ -522,7 +487,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     // the old hollow concrete river piers with cutwaters
     for (let k = 0; k <= NS; k++) {
       const q = pointAt(d, d.truss[0] + k * SSP), g = tAt(q.x, q.z), top = GS_H - 2.6, C = T.get(q.x, q.z, 'conc');
-      if (overGP(q.x, q.z, 3)) continue;
+      if(!network.support(q.x,q.z,zo+2.2,g-.5,top+1.4,d))continue;
       obox(C, q.x, q.z, q.tx, q.tz, 2.1, zo + 0.6, g - 0.5, top, cPier);
       for (const sg of [-1, 1]) prism(C, q.x - q.tz * sg * (zo + 0.6), q.z + q.tx * sg * (zo + 0.6), 2.1, g - 0.5, top, cPier, 10);
       obox(C, q.x, q.z, q.tx, q.tz, 2.7, zo + 2.2, top, top + 1.4, cDark);
@@ -547,7 +512,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
         C.quad([ax + lx, y, az + lz], [ax - lx, y, az - lz], [bx - lx, y, bz - lz], [bx + lx, y, bz + lz], UP, null, cSlab);
         for (const s of [1, -1]) C.quad([ax + lx * s, y + 1.0, az + lz * s], [bx + lx * s, y + 1.0, bz + lz * s], [bx + lx * s, y - 1.8, bz + lz * s], [ax + lx * s, y - 1.8, az + lz * s], [lx * s, 0, lz * s], null, cGird);
         C.quad([ax + lx, y - 1.8, az + lz], [ax - lx, y - 1.8, az - lz], [bx - lx, y - 1.8, bz - lz], [bx + lx, y - 1.8, bz + lz], DOWN, null, cDark);
-        if (i % 5 === 0 && !overGP(ax, az, 3)) obox(C, ax, az, (bx - ax) / Lg, (bz - az) / Lg, 0.8, 2.2, ga - 0.4, y - 1.8, cPier);
+        if(i%5===0&&network.support(ax,az,2.4,ga-.4,y-1.8)) obox(C, ax, az, (bx - ax) / Lg, (bz - az) / Lg, 0.8, 2.2, ga - 0.4, y - 1.8, cPier);
       }
     }
   }
@@ -570,12 +535,6 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       const s = sAt(wb, jp.p[0][0], jp.p[0][1]);
       if (s !== null) gantry(['जेपी सेतु · सोनपुर ←', 'J.P. SETU · SONPUR ←'], wb, s - 320);   // [rx-road]
       const q = pointAt(jp, 24); signs.push({ lines: ['जेपी सेतु', 'J.P. SETU · DIGHA – SONPUR'], x: q.x + q.tz * (jp.hwV - 0.8), y: q.y, z: q.z - q.tx * (jp.hwV - 0.8), yaw: Math.atan2(-q.tx, -q.tz), w: 3.6, h: 1.5, bg: '#0d5a2a', post: true });
-    }
-    const on = ramps.find((r) => r.tag === 'gsOn');
-    if (on) {
-      const s = sAt(eb, on.p[0][0], on.p[0][1]);
-      if (s !== null) gantry(['गांधी सेतु · हाजीपुर ↖', 'GANDHI SETU · HAJIPUR ↖'], eb, s - 380);   // [rx-road]
-      const q = pointAt(on, 30); signs.push({ lines: ['गांधी सेतु · हाजीपुर', 'GANDHI SETU · HAJIPUR ↑'], x: q.x + q.tz * (on.hwV - 0.8), y: q.y, z: q.z - q.tx * (on.hwV - 0.8), yaw: Math.atan2(-q.tx, -q.tz), w: 3.6, h: 1.5, bg: '#0d5a2a', post: true });
     }
     for (const d of gsList) if (d.truss) { const q = pointAt(d, d.truss[0] + 10.6); signs.push({ lines: ['महात्मा गांधी सेतु', 'MAHATMA GANDHI SETU'], x: q.x, y: q.y + 4.6, z: q.z, yaw: Math.atan2(-q.tx, -q.tz), w: 4.2, h: 1.6, bg: '#0d5a2a' }); }
     const atal = (osm.road.links || []).find((l) => l.id === 748845458);
@@ -618,64 +577,20 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   if (trainGroup) meshes.push(trainGroup);
   for (const d of decks) { let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const [x, z] of d.p) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); } d.box = [x0, z0, x1, z1]; }
   const R = {
-    decks, ramps, jp, gsList, meshes, lampPos, rail,
+    decks, links, linkIndex, network, jp, gsList, meshes, lampPos, rail,
     update: (t, dt) => { for (const f of ticks) f(t, dt); },
-    // traffic through-routes over the bridges and ramps (lanePaths = the Ganga Path lane loops, links = decoded junction links)
-    routes(lanePaths, links) {
-      const lane = lanePaths[1], out = [], KEEP = 1.85, RUN = 1400;
-      const byId = (id) => links.find((l) => l.id === id);
-      const lenOf = (w) => w.s[w.s.length - 1];
-      const near = (w, pt) => deckNearest(w, pt[0], pt[1]).s;
-      const add = (name, parts) => { const pts = parts.flat(); if (pts.length > 20) out.push(new OpenLane(pts, name)); };
-      if (jp) {
-        // Digha junction: the slip road from the westbound carriageway to the bridge, and the one-way road back to the Digha end
-        const lA = byId(1095704502), lB = byId(1013473991);
-        if (lA) { const g = lA.p[0], sJ = loopNearest(lane, g[0], g[1]); add('jpN', [loopPoints(lane, lane.wrap(sJ - RUN), sJ), polyPoints(lA, 0, lenOf(lA)), polyPoints(jp, 0, jp.len, KEEP)]); }
-        if (lB) { const g = lB.p.at(-1), sE = loopNearest(lane, g[0], g[1]); add('jpS', [polyPoints(jp, jp.len, 0, KEEP), polyPoints(lB, 0, lenOf(lB)), loopPoints(lane, sE, lane.wrap(sE + RUN))]); }
+    routes() {
+      const out=[];
+      for(const d of decks.filter(d=>d.tag)){
+        const left=d.oneway?0:1.85;
+        out.push(new OpenLane(polyPoints(d,0,d.len,left),d.tag));
+        if(!d.oneway)out.push(new OpenLane(polyPoints(d,d.len,0,left),d.tag+' reverse'));
       }
-      const on = ramps.find((r) => r.tag === 'gsOn'), off = ramps.find((r) => r.tag === 'gsOff');
-      if (on && gsN) { const s0 = loopNearest(lane, on.p[0][0], on.p[0][1]), sM = near(gsN, on.p.at(-1)); add('gsN', [loopPoints(lane, lane.wrap(s0 - RUN), s0), polyPoints(on, 0, on.len - 50), polyPoints(gsN, sM + 15, gsN.len, KEEP)]); }
-      if (off && gsS) { const s1 = loopNearest(lane, off.p.at(-1)[0], off.p.at(-1)[1]), sP = near(gsS, off.p[0]); add('gsS', [polyPoints(gsS, 0, Math.max(0, sP - 15), KEEP), polyPoints(off, 50, off.len), loopPoints(lane, s1, lane.wrap(s1 + RUN))]); }
-      const lC = byId(748845458), aS = decks.find((d) => d.tag === 'atalS'), aN = decks.find((d) => d.tag === 'atalN');
-      if (lC && aS) { const g = lC.p[0], sJ = loopNearest(lane, g[0], g[1]), sA = near(aS, lC.p.at(-1)); add('atalS', [loopPoints(lane, lane.wrap(sJ - RUN), sJ), polyPoints(lC, 0, lenOf(lC), 1.8), polyPoints(aS, sA + 20, aS.len, KEEP)]); }
-      if (lC && aN) { const g = lC.p[0], sJ = loopNearest(lane, g[0], g[1]), sA = near(aN, lC.p.at(-1)); add('atalN', [polyPoints(aN, 0, Math.max(0, sA - 20), KEEP), polyPoints(lC, lenOf(lC), 0, 1.8), loopPoints(lane, sJ, lane.wrap(sJ + RUN))]); }
       return out;
     },
-    // height a junction link end should take when it meets a deck (or the Ganga Path at grade beyond the usual reach)
-    endAt(x, z) {
-      let best = null, bd = 32;
-      for (const d of decks) {
-        const b = d.box; if (x < b[0] - 40 || x > b[2] + 40 || z < b[1] - 40 || z > b[3] + 40) continue;
-        const r = deckNearest(d, x, z); if (r.d < bd) { bd = r.d; best = pointAt(d, r.s).y; }
-      }
-      if (best !== null) return best;
-      const r = index.query(x, z, 32, -1, gpq);
-      if (r && r.d > 14 && gpLevel(x, z)) return 0;
-      return null;
-    },
+
   };
   return R;
-}
-
-// openings in the Ganga Path's parapets where a ramp, a link or a deck joins at grade: [{ ci, i0, i1, side }]
-export function parapetGaps(cws, index, ways) {
-  const gaps = [], q = {};
-  for (const w of ways) {
-    const hw = w.hwV ?? w.hw ?? 4;
-    for (let i = 0; i + 1 < w.p.length; i++) {
-      const [ax, az] = w.p[i], [bx, bz] = w.p[i + 1], Ls = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(Ls / 2));
-      for (let k = 0; k <= n; k++) {
-        const t = k / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = w.y[i] + (w.y[i + 1] - w.y[i]) * t;
-        if (Math.abs(y) > 1.2) continue;
-        const r = index.query(x, z, 24, -1, q); if (!r) continue;
-        const outer = Math.abs(r.u - PARAPET) < hw + 0.6, inner = r.c.gap[r.i] > 14 && Math.abs(r.u - (CW_IN - 0.3)) < hw + 0.6;
-        if (!outer && !inner) continue;
-        const m = Math.ceil((hw + 2) / 4);
-        gaps.push({ c: r.c, i0: r.i - m, i1: r.i + m, side: outer ? 1 : -1 });
-      }
-    }
-  }
-  return gaps;
 }
 
 function mergeGeo(list) {

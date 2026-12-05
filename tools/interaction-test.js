@@ -1,3 +1,5 @@
+import { runEngineChecks } from './engine-checks.js';
+
 const game = document.querySelector('#game');
 const scenario = document.querySelector('#scenario');
 const result = document.querySelector('#result');
@@ -6,8 +8,11 @@ const assert = (value, message) => { if (!value) throw new Error(message); };
 const breathe = () => new Promise(resolve=>setTimeout(resolve,0));
 
 async function fixture(name) {
-  const vehicle = name==='bike' ? 'Motorbike_02' : name==='fortuner' ? 'Fortuner' : 'ScorpioS11';
-  game.src='../?capture=1&map=compact&mode=custom&q=low&traffic='+(name==='takeover'?24:0)+'&z=-946&car='+vehicle;
+  const vehicles = { bike: 'Motorbike_02', scooter: 'Motorbike_03', fortuner: 'Fortuner', rickshaw: 'Erick', sealed: 'Thar' };
+  const vehicle = vehicles[name] || 'ScorpioS11';
+  const real = name.startsWith('simulation-') && name !== 'simulation-police';
+  const density = name === 'simulation-traffic' ? 28 : name === 'takeover' ? 24 : 0;
+  game.src='../?capture=1&map='+(real?'real':'compact')+'&mode=custom&time=day&q=low&traffic='+density+'&z=-946&car='+vehicle;
   await new Promise((resolve,reject)=>{
     const start=performance.now();
     const poll=setInterval(()=>{
@@ -22,6 +27,10 @@ button.addEventListener('click',async()=>{
   button.disabled=true; result.textContent='Loading test fixture…';
   try {
     const name=scenario.value, win=await fixture(name), g=win.__game, v=g.car, player=g.walker.av;
+    if (name.startsWith('simulation-')) {
+      result.textContent='Passed '+name+'\n'+runEngineChecks(win,name);
+      return;
+    }
     const phases=new Set(), doorStates=new Set();
     let maxGrip=0, count=0;
     const step=(low=false)=>{
@@ -115,10 +124,13 @@ button.addEventListener('click',async()=>{
       }
       assert(g.crowd.people.some(p=>p.exDriver&&p.av===actor),'The NPC rig was replaced or did not exit');
       assert(g.mode==='car'&&!g.jack&&!staged.jacked&&maxStep<.15,'Takeover did not complete cleanly');
-    } else if(name==='bike') {
+    } else if(name==='bike' || name==='scooter') {
       use('foot'); v.tipped=1; advance(90);
       assert(v.lean>.52,'Unsupported bike did not fall');
       use('car');
+    } else if (name === 'sealed') {
+      for (let i = 0; i < 6; i++) { press(); advance(21); }
+      assert(g.mode === 'car' && !g.jack && !v.interaction, 'A sealed door started a transfer or left a reservation');
     } else {
       const cycles = name==='stress' ? 50 : 3;
       for(let i=0;i<cycles;i++) {

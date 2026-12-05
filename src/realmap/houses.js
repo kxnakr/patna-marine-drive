@@ -413,25 +413,28 @@ export function realHouses(scene, { buildings, groundAt, streets, streetCls, onN
   };
   const drop = (t) => { for (const m of t.meshes) { scene.remove(m); m.geometry.dispose(); } t.meshes = null; };
   const list = [...tiles.values()];
-  const last = new THREE.Vector3(1e9, 0, 1e9);
+  const last = new THREE.Vector3(Infinity, 0, Infinity), pending = [];
+  let cursor = 0;
   const stats = { built: 0, live: 0 };
   return {
     stats, tiles: list,
-    // build the tiles near the camera (closest first) within a time budget; drop far ones
     update(cam, force = false) {
-      const jump = cam.distanceTo(last) > 120 || force;
-      last.copy(cam);
-      const want = [];
-      for (const t of list) {
-        const d = Math.hypot(t.x - cam.x, t.z - cam.z);
-        if (t.meshes && d > DROP) drop(t);
-        else if (!t.meshes && d < RANGE + TILE * 0.7) want.push([d, t]);
+      // The far facade remains visible while the detailed facade is assembled.
+      if (force || (cam.x - last.x) ** 2 + (cam.z - last.z) ** 2 > 9) {
+        last.copy(cam); pending.length = 0; cursor = 0;
+        for (const tile of list) {
+          const distance = Math.hypot(tile.x - cam.x, tile.z - cam.z);
+          if (tile.meshes && distance > DROP) { drop(tile); stats.live--; }
+          else if (!tile.meshes && distance < RANGE + TILE * 0.7) pending.push([distance, tile]);
+        }
+        pending.sort((a, b) => a[0] - b[0]);
       }
-      want.sort((a, b) => a[0] - b[0]);
-      const t0 = performance.now();
-      for (const [, t] of want) { build(t); stats.built++; if (!jump && performance.now() - t0 > 6) break; }
-      const dt = performance.now() - t0; if (!jump) stats.maxMs = Math.max(stats.maxMs || 0, Math.round(dt));
-      stats.live = list.reduce((a, t) => a + (t.meshes ? 1 : 0), 0);
+      const start = performance.now();
+      while (cursor < pending.length) {
+        build(pending[cursor++][1]); stats.built++; stats.live++;
+        if (!force && performance.now() - start > 6) break;
+      }
+      if (!force) stats.maxMs = Math.max(stats.maxMs || 0, Math.round(performance.now() - start));
     },
   };
 }

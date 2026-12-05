@@ -1,32 +1,28 @@
-// Puts the existing Traffic system onto the real road without changing traffic.js:
-//  - lanes 0 and 1 are the two Ganga Path lane loops (world.lanePaths: eastbound river-side carriageway -> east U-turn
-//    -> westbound -> west U-turn; lane 0 = fast lane by the median),
-//  - lanes 2.. are the real through-routes over the bridges and ramps (world.bridgeRoutes, bridges-real.js): J.P. Setu
-//    both ways through the Digha junction, Gandhi Setu by the Gai Ghat ramps, the Atal Path corridor from the Digha end.
-// The routes share their Ganga Path stretch sample-for-sample with lane 1, so Traffic.buildZones() turns those stretches
-// and the ramp joins into merge zones: drivers follow, zip in and give way at the junctions as they do at the chowk.
-// laneClear / changeLane are replaced on the instance with versions that work on real (curved) coordinates.
+// Use the mapped carriageways and bridge decks as traffic paths in the real-map world.
 import { rng } from '../geo.js';
 
 export function adoptTraffic(traffic, world) {
   const R = rng(4242);
-  const loops = world.lanePaths, routes = world.bridgeRoutes || [];
-  if (!loops?.length || !traffic.paths) return;
-  const nLoop = loops.length;
+  const mainPaths = world.lanePaths, routes = world.bridgeRoutes || [];
+  if (!mainPaths?.length || !traffic.paths) return;
+  const nMain = mainPaths.length;
+  const compactLanes = traffic.paths.filter(path => !path.open).length;
   traffic.paths.length = 0;
-  traffic.paths.push(...loops, ...routes);
+  traffic.paths.push(...mainPaths, ...routes);
 
-  // vehicles: the compact world's bridge-route vehicles plus up to a quarter of the loop vehicles go onto the routes
-  const want = routes.map((r) => Math.max(3, Math.round(r.len / 320)));
-  const pool = traffic.vehicles.filter((v) => v.lane >= nLoop);
-  const loopV = traffic.vehicles.filter((v) => v.lane < nLoop).sort(() => R() - 0.5);
-  let need = want.reduce((a, b) => a + b, 0) - pool.length;
-  while (need-- > 0 && pool.length < traffic.vehicles.length * 0.3 && loopV.length) pool.push(loopV.pop());
-  // share what there is in proportion to the route lengths
-  const tot = want.reduce((a, b) => a + b, 0), sc = Math.min(1, pool.length / Math.max(1, tot));
+  const wanted = routes.map(route => Math.max(3, Math.round(route.len / 320)));
+  const pool = traffic.vehicles.filter(v => !v.parked && v.lane >= compactLanes);
+  const mainVehicles = traffic.vehicles.filter(v => !v.parked && v.lane < compactLanes);
+  const total = wanted.reduce((sum, count) => sum + count, 0);
+  while (pool.length < Math.min(total, traffic.vehicles.length * 0.3) && mainVehicles.length) pool.push(mainVehicles.pop());
+  const share = Math.min(1, pool.length / Math.max(1, total));
   let k = 0;
-  routes.forEach((r, ri) => { for (let j = 0; j < Math.max(2, Math.floor(want[ri] * sc)) && k < pool.length; j++) pool[k++].lane = nLoop + ri; });
-  for (; k < pool.length; k++) pool[k].lane = R() < 0.5 ? 0 : 1;
+  routes.forEach((route, i) => {
+    for (let j = 0; j < Math.max(2, Math.floor(wanted[i] * share)) && k < pool.length; j++) pool[k++].lane = nMain + i;
+  });
+  for (const v of [...mainVehicles, ...pool.slice(k)]) {
+    v.lane = v.lane % compactLanes + (R() < 0.5 ? 0 : nMain / 2);
+  }
 
   for (const v of traffic.vehicles) {
     if (v.parked) continue;
@@ -52,7 +48,7 @@ export function adoptTraffic(traffic, world) {
     }
     return true;
   };
-  // same as Traffic.changeLane with a search window wide enough for two real lane loops of slightly different length
+  // same as Traffic.changeLane with a search window wide enough for two mapped lanes of slightly different length
   traffic.changeLane = function (v, nl, ds) {
     const path = this.paths[v.lane], np = this.paths[nl];
     const aheadX = v.x + Math.sin(v.pyaw) * ds, aheadZ = v.z + Math.cos(v.pyaw) * ds;
@@ -68,5 +64,5 @@ export function adoptTraffic(traffic, world) {
   };
 
   for (const v of traffic.vehicles) if (!v.parked) traffic.tryRespawn(v, null, []);
-  traffic.routeStats = routes.map((r, i) => ({ name: r.name, km: +(r.len / 1000).toFixed(2), vehicles: traffic.vehicles.filter((v) => v.lane === nLoop + i).length }));
+  traffic.routeStats = routes.map((r, i) => ({ name: r.name, km: +(r.len / 1000).toFixed(2), vehicles: traffic.vehicles.filter((v) => v.lane === nMain + i).length }));
 }

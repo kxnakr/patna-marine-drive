@@ -139,6 +139,11 @@ function loadWood() {
   return woodP;
 }
 
+export function preloadTrees() {
+  treeTextures();
+  loadWood();
+}
+
 // extra: [x, z, scale, y?] spots from the city side (slope, slope-foot row, gaps between houses);
 // built(x, z): footprint occupancy so no tree grows out of a house
 export function buildTrees({ land, streets, index, R, quality, extra = [], built = null }) {

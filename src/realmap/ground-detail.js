@@ -11,6 +11,11 @@ import * as THREE from 'three';
 const toHalfFloat = THREE.DataUtils.toHalfFloat;
 
 const N = 128, CELL = 1, WIN = N * CELL;
+const rings = [];
+for (let r = 0; r < N / 2; r++) for (let x = -r; x <= r; x++) {
+  const step = Math.abs(x) === r ? 1 : 2 * r;
+  for (let z = -r; z <= r; z += step) rings.push([x, z]);
+}
 
 export class NearField {
   constructor(sample) {
@@ -21,28 +26,27 @@ export class NearField {
     this.tex.wrapS = this.tex.wrapT = THREE.RepeatWrapping;
     this.tex.magFilter = this.tex.minFilter = THREE.LinearFilter; this.tex.generateMipmaps = false;
     this.tex.needsUpdate = true;
-    this.cx = 1e9; this.cz = 1e9; this.pending = 0;
+    this.cx = Infinity; this.cz = Infinity; this.cursor = 0;
   }
   // texel (a, b) holds world cell (i, j) with i = a mod N (x), j = b mod N (z); texture u = z, v = x
   update(x, z, budget = 900) {
     const ci = Math.floor(x / CELL), cj = Math.floor(z / CELL);
-    let n = 0, changed = false;
-    // nearest rings first so the grass around the camera is never late
-    const R = N / 2;
-    for (let r = 0; r < R && n < budget; r++) {
-      for (let di = -r; di <= r && n < budget; di++) {
-        const step = (Math.abs(di) === r) ? 1 : 2 * r;
-        for (let dj = -r; dj <= r && n < budget; dj += step || 1) {
-          const i = ci + di, j = cj + dj, a = ((i % N) + N) % N, b = ((j % N) + N) % N, t = a * N + b, k = i * 65537 + j;
-          if (this.key[t] === k) continue;
-          this.key[t] = k; n++; changed = true;
-          const s = this.sample((i + 0.5) * CELL, (j + 0.5) * CELL);
-          const o = (a * N + b) * 4;
-          this.data[o] = toHalfFloat(s[0]); this.data[o + 1] = toHalfFloat(s[1]); this.data[o + 2] = toHalfFloat(s[2]); this.data[o + 3] = toHalfFloat(s[3]);
-        }
-      }
+    if (ci !== this.cx || cj !== this.cz) {
+      this.cx = ci; this.cz = cj; this.cursor = 0;
     }
-    if (changed) this.tex.needsUpdate = true;
+    let n = 0;
+    // Resume at the next ring cell while the camera stays in the same metre.
+    while (this.cursor < rings.length && n < budget) {
+      const [dx, dz] = rings[this.cursor++];
+      const i = ci + dx, j = cj + dz;
+      const a = i & (N - 1), b = j & (N - 1), slot = a * N + b, key = i * 65537 + j;
+      if (this.key[slot] === key) continue;
+      const sample = this.sample((i + 0.5) * CELL, (j + 0.5) * CELL);
+      this.key[slot] = key;
+      for (let c = 0; c < 4; c++) this.data[slot * 4 + c] = toHalfFloat(sample[c]);
+      n++;
+    }
+    if (n) this.tex.needsUpdate = true;
     return n;
   }
 }

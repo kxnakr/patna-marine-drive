@@ -210,7 +210,6 @@ export class Avatar {
     this.heldProp.material = selfie ? phoneMat : cupMat;
     const arm = this.bones.RightArm, hinge = this.bones.RightForeArm;
     if (!arm || !hinge) return;
-    this.root.updateMatrixWorld(true);
     arm.getWorldPosition(current);
     target.set(selfie ? -.21 : -.025,
       selfie ? .23 + .05*Math.sin(time*1.8) : -.29 + .08*Math.sin(time*3.4),
@@ -222,8 +221,8 @@ export class Avatar {
 
   plantFeet(name, phase, dt, groundAt, motion) {
     const gait = this.tpl.gaits[name];
+    if (!gait && !motion.standing && !this.feet.some(f => f.planted || f.weight >= 0.03)) return;
     const curvePhase = gait ? (phase + gait.offset) % 1 : 0;
-    this.root.updateMatrixWorld(true);
     this.feet.forEach((f, i) => {
       if (!f.ankle || !f.shin || !f.thigh) return;
       const curve = gait?.contacts[i];
@@ -357,24 +356,22 @@ export class Avatar {
     this.streetAction(speed < .25 && !fighting && !this.pt ? act : null, this.mixer.time);
     this.hy = THREE.MathUtils.lerp(this.hy || 0, head, 1 - Math.exp(-dt * 4));
     if ((Math.abs(this.hy) > 0.02 || flinch > 0) && this.bones.Head) {
-      this.root.updateMatrixWorld(true);
       for (const [b, w] of [[this.bones.Neck, 0.4], [this.bones.Head, 0.6]]) {
         if (!b) continue;
         q.setFromAxisAngle(Y, this.hy * w - flinch * 0.16 * w);
         b.getWorldQuaternion(pq); q.multiply(pq);
         b.parent.getWorldQuaternion(pq);
-        b.quaternion.copy(pq.invert().multiply(q)); b.updateMatrixWorld(true);
+        b.quaternion.copy(pq.invert().multiply(q));
       }
     }
     // stance legs only while (nearly) standing: an approaching fighter runs normally
     const stance = this.fw * (1 - THREE.MathUtils.smoothstep(speed, 0.45, 1.3));
     if (stance > 0.01) {
-      this.root.updateMatrixWorld(true);
       for (const f of this.feet) f.ankle?.getWorldPosition(f.anim ||= new THREE.Vector3());
     }
     this.yaw0 = this.root.rotation.y;
     this.bodyMotion(stance, flinch);
-    this.root.updateMatrixWorld(true);
+    // World-space limb queries update their own branches. The renderer updates the full rig.
     if (stance > 0.01) this.fightFeet(dt, stance);
     else {
       for (const f of this.feet) f.ok = false;
@@ -392,7 +389,6 @@ export class Avatar {
 const wpA = new THREE.Vector3(), wpB = new THREE.Vector3();
 function weatherArms(a, p) {
   const r = a.root, s = r.scale.x, yaw = r.rotation.y, c = Math.cos(yaw), sn = Math.sin(yaw);
-  r.updateMatrixWorld(true);
   const cover = p.coverO || 0, umb = p.umbO || 0;
   if (cover > 0.02 && a.bones.Head) {
     a.bones.Head.getWorldPosition(wpA);
@@ -425,15 +421,16 @@ export class AvatarPool {
 
   update(people, fx, fz, dt, rIn, visible, groundAt, levelAware = false) {
     const candidates = [];
-    for (const p of people) {
-      const d = Math.hypot(p.x - fx, p.z - fz);
-      if (rIn > 0 && d < rIn + (p.av ? 5 : 0) && visible(p)) candidates.push([d - (p.av ? 4 : 0), p]);
+    if (rIn > 0) for (const p of people) {
+      const d2 = (p.x - fx) ** 2 + (p.z - fz) ** 2;
+      if (d2 < (rIn + (p.av ? 5 : 0)) ** 2 && visible(p)) candidates.push([Math.sqrt(d2) - (p.av ? 4 : 0), p]);
     }
     candidates.sort((a, b) => a[0] - b[0]);
     const selected = new Set(candidates.slice(0, this.limit || this.capacity).map(([, p]) => p));
     for (const p of this.active) {
       if (selected.has(p)) continue;
       p.av.root.visible = false;
+      p.av.root.removeFromParent();
       this.free[p.tpl].push(p.av); p.av = null;
       this.active.delete(p);
     }
@@ -448,8 +445,9 @@ export class AvatarPool {
               this.count--;
             }
           }
-          a = new Avatar(A.people[p.tpl]); this.scene.add(a.root); this.count++;
+          a = new Avatar(A.people[p.tpl]); this.count++;
         }
+        this.scene.add(a.root);
         p.av = a; a.root.visible = true; this.active.add(p);
         a.pt = 0; a.strike = null; a.hy = 0; a.cur = null; a.fw = 0;
         for (const f of a.feet) { f.weight = 0; f.planted = false; }
