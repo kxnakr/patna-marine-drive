@@ -178,36 +178,128 @@ export function addKans(scene, world) {
   }
 }
 
+// [rx-water] Country boat (naav) of the Patna ghats: long, narrow, tarred plank hull whose bow and stern
+// sweep up, plank floor, thwarts, a raised stern deck, a bamboo pole. Local frame: keel bottom at y = 0,
+// bow towards +z; float it with NAAV_DRAFT under the water. UVs are box-projected in metres so the
+// CC0 plank texture (weathered_brown_planks) runs along the strakes.
+export const NAAV_DRAFT = 0.2;
+const NAAV_L = 8.4;
+function woodUV(g, tile = 1.6) {
+  const p = g.attributes.position, n = g.attributes.normal, uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    let u, v;
+    if (ax >= ay && ax >= az) { u = z; v = y; } else if (ay >= az) { u = z; v = x; } else { u = x; v = y; }
+    uv[i * 2] = u / tile; uv[i * 2 + 1] = v / tile;
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return g;
+}
 export function countryBoat() {
-  const parts = [], boards = [0x6c5037, 0x725236, 0x806144, 0x8c6846];
-  const length = 7.2, sections = 22;
+  const parts = [], L = NAAV_L, sections = 26;
+  // half-width and height of the hull at station t (-1 stern .. 1 bow) and depth level (0 gunwale .. 1 keel)
   const surface = (t, side, level) => {
-    const bow = Math.pow(Math.max(.025, 1 - Math.abs(t) ** 1.8), .73);
-    return [side * (0.92 - level * .27) * bow, .46 + Math.abs(t) ** 3 * .24 - level * (.48 - Math.abs(t) * .14), t * length / 2];
+    const a = Math.abs(t), bow = Math.pow(Math.max(.003, 1 - a ** 2.1), .62);
+    const sheer = .62 + a ** 3.2 * .55, keel = a ** 4 * .30;
+    return [side * (0.84 - level * level * .40) * bow, sheer - level * (sheer - keel), t * L / 2];
   };
-  for (const side of [-1, 1]) for (let row = 0; row < 4; row++) {
+  const hull = [0x2f2620, 0x352a22, 0x3a2e25, 0x2b231d];   // tarred planks (multiplies the wood texture)
+  for (const side of [-1, 1]) for (let row = 0; row < 5; row++) {
     const points = [], index = [];
     for (let i = 0; i <= sections; i++) {
       const t = i / sections * 2 - 1;
-      points.push(...surface(t,side,row/4),...surface(t,side,(row+1)/4 - .013));
-      if (i) {
-        const k = i*2;
-        if (side > 0) index.push(k-2,k-1,k, k-1,k+1,k);
-        else index.push(k-2,k,k-1, k-1,k,k+1);
-      }
+      points.push(...surface(t, side, row / 5), ...surface(t, side, (row + 1) / 5));
+      if (i) { const k = i * 2; if (side > 0) index.push(k - 2, k - 1, k, k - 1, k + 1, k); else index.push(k - 2, k, k - 1, k - 1, k, k + 1); }
     }
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position',new THREE.Float32BufferAttribute(points,3));g.setIndex(index);g.computeVertexNormals();
-    parts.push(paint(g,boards[row]));
+    g.setAttribute('position', new THREE.Float32BufferAttribute(points, 3)); g.setIndex(index); g.computeVertexNormals();
+    parts.push(paint(g, row === 0 ? 0x4d5a52 : hull[row % 4]));   // a faded green-grey band under the gunwale
   }
-  for (let k = -5; k <= 5; k++) {
-    const z = k*.50;
-    parts.push(paint(box(1.52*(1-Math.abs(k)/15),.058,.43,0,.18,z), k%2?0x8e7151:0x7b5a38));
+  { // bottom planking closes the hull
+    const points = [], index = [];
+    for (let i = 0; i <= sections; i++) { const t = i / sections * 2 - 1; points.push(...surface(t, -1, 1), ...surface(t, 1, 1)); if (i) { const k = i * 2; index.push(k - 2, k, k - 1, k - 1, k, k + 1); } }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(points, 3)); g.setIndex(index); g.computeVertexNormals();
+    parts.push(paint(g, 0x241c17));
   }
-  for (const z of [-1.34,0,1.29]) parts.push(paint(box(1.55,.077,.24,0,.385,z),0x9a7958));
-  const oar = box(.055,.042,2.19,.47,.44,-.48,-.21);
-  parts.push(paint(oar,0x775034));
-  parts.push(paint(box(.19,.045,.45,.72,.44,-1.57,-.21),0x8b6541));
+  // gunwale rails
+  for (const side of [-1, 1]) for (let i = 0; i < sections; i++) {
+    const t0 = i / sections * 2 - 1, t1 = (i + 1) / sections * 2 - 1;
+    const a = new THREE.Vector3(...surface(t0, side, 0)), b = new THREE.Vector3(...surface(t1, side, 0));
+    const len = a.distanceTo(b), m = a.clone().add(b).multiplyScalar(.5);
+    const g = new THREE.BoxGeometry(.07, .06, len + .02);
+    g.lookAt(b.clone().sub(a)); g.translate(m.x, m.y + .02, m.z);
+    parts.push(paint(g, 0x5b4634));
+  }
+  // stem and stern posts close the hull ends
+  for (const e of [-1, 1]) { const [, y1, z1] = surface(e, 1, 0); const g = new THREE.BoxGeometry(.07, y1 + .05, .14); g.translate(0, (y1 + .05) / 2, z1 - e * .05); parts.push(paint(g, 0x3a2e25)); }
+  // bilge floor (keeps the river out of the hull), floor boards, thwarts, stern deck
+  { const points = [], index = [];
+    for (let i = 0; i <= sections; i++) { const t = i / sections * 2 - 1; const a = surface(t, -1, .62), b = surface(t, 1, .62); a[1] = b[1] = .3; points.push(...a, ...b); if (i) { const k = i * 2; index.push(k - 2, k - 1, k, k - 1, k + 1, k); } }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(points, 3)); g.setIndex(index); g.computeVertexNormals();
+    parts.push(paint(g, 0x2a221c)); }
+  for (let k = -6; k <= 6; k++) { const z = k * .5, w = 2 * surface(z / (L / 2), 1, .55)[0]; parts.push(paint(box(w * .96, .05, .44, 0, .33 + Math.abs(k) * .006, z), k % 2 ? 0x8a7360 : 0x7a6552)); }
+  for (const z of [-1.7, .1, 1.9]) { const w = 2 * surface(z / (L / 2), 1, .12)[0]; parts.push(paint(box(w, .07, .26, 0, .54, z), 0x9a8268)); }
+  { const z = -L / 2 + 1.15, w = 2 * surface(z / (L / 2), 1, .2)[0]; parts.push(paint(box(w * .98, .06, 1.1, 0, .62, z), 0x8d7660)); }
+  // oar resting across the thwarts
+  parts.push(paint(box(.06, .045, 2.6, .42, .6, -.35, -.18), 0x6b5440));
+  parts.push(paint(box(.2, .03, .55, .63, .6, -1.62, -.18), 0x7a6048));
+  const g = merge(parts.map((p) => { if (!p.attributes.normal) p.computeVertexNormals(); return p; }));
+  return woodUV(g);
+}
+
+// Shared PBR wood for the naav: CC0 Poly Haven weathered_brown_planks, darkened and glossy where wet.
+let naavMat = null;
+export function naavMaterial() {
+  if (naavMat) return naavMat;
+  const root = new URL('../assets/tex/boat/', import.meta.url).href, tl = new THREE.TextureLoader();
+  const T = (f, srgb) => { const t = tl.load(root + 'weathered_brown_planks_' + f + '.jpg'); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
+  naavMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: T('diff', true), normalMap: T('nor_gl'), roughnessMap: T('rough'), roughness: 1, normalScale: new THREE.Vector2(.8, .8), side: THREE.DoubleSide });
+  naavMat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vBoatY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBoatY = position.y;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vBoatY;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        // wet, darker wood up to a hand above the waterline, a faint silt-green tide mark at it
+        float wetBand = 1.0 - smoothstep(${(NAAV_DRAFT + .06).toFixed(2)}, ${(NAAV_DRAFT + .2).toFixed(2)}, vBoatY);
+        float tide = exp(-pow((vBoatY - ${(NAAV_DRAFT + .03).toFixed(2)}) / .035, 2.0));
+        diffuseColor.rgb *= mix(1.0, .55, wetBand);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.09, .09, .06), tide * .45);`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, .32, wetBand);');
+  };
+  naavMat.customProgramCacheKey = () => 'naav-wood';
+  return naavMat;
+}
+
+// Boatman: dhoti, vest / kurta (instance colour), gamchha on the head. standing = poling at the stern with a
+// long bamboo lagi; otherwise sitting on the stern deck. Local frame = the boat's.
+export function naavBoatman(standing = true) {
+  const parts = [], skin = 0x5b3b2a, dhoti = 0xcfc6b0, sz = -NAAV_L / 2 + 1.25;
+  const P = (g, c, tint = 0) => parts.push(paint(g, c, { tint }));
+  const limb = (a, b, r, c, tint = 0) => {
+    const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), g = new THREE.CylinderGeometry(r * .9, r, A.distanceTo(B), 6);
+    g.translate(0, A.distanceTo(B) / 2, 0); g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize())); g.translate(...a);
+    P(g, c, tint);
+  };
+  if (standing) {
+    const y0 = .65;
+    limb([-.1, y0, sz], [-.11, y0 + .45, sz + .04], .055, skin); limb([.1, y0, sz + .1], [.1, y0 + .45, sz + .06], .055, skin);
+    P(new THREE.CylinderGeometry(.17, .2, .5, 8).translate(0, y0 + .66, sz + .04), dhoti);
+    P(new THREE.CylinderGeometry(.19, .16, .55, 8).translate(0, y0 + 1.16, sz + .06), 0xffffff, 1);
+    P(new THREE.SphereGeometry(.11, 8, 6).scale(1, 1.18, 1.05).translate(0, y0 + 1.6, sz + .13), skin);
+    P(new THREE.CylinderGeometry(.118, .118, .07, 8).translate(0, y0 + 1.66, sz + .13), 0x9c3b2e);
+    // arms gripping the pole
+    limb([-.2, y0 + 1.36, sz + .08], [-.05, y0 + 1.12, sz + .36], .045, skin); limb([.2, y0 + 1.36, sz + .08], [.12, y0 + 1.5, sz + .32], .045, skin);
+    limb([.02, y0 + 2.5, sz + .2], [.55, -2.6, sz - 1.4], .035, 0xb39a6a);   // bamboo lagi into the river bed
+  } else {
+    const y0 = .66, z = sz + .1;
+    limb([-.1, y0, z], [-.1, y0 + .05, z + .45], .07, dhoti); limb([.1, y0, z], [.1, y0 + .05, z + .45], .07, dhoti);
+    limb([-.1, y0 + .05, z + .45], [-.1, .25, z + .55], .05, skin); limb([.1, y0 + .05, z + .45], [.1, .25, z + .55], .05, skin);
+    P(new THREE.CylinderGeometry(.18, .17, .5, 8).translate(0, y0 + .3, z - .02), 0xffffff, 1);
+    P(new THREE.SphereGeometry(.11, 8, 6).scale(1, 1.18, 1.05).translate(0, y0 + .75, z + .04), skin);
+    P(new THREE.CylinderGeometry(.118, .118, .07, 8).translate(0, y0 + .8, z + .04), 0xc8c0b0);
+    limb([-.2, y0 + .48, z], [-.12, y0 + .15, z + .35], .045, skin); limb([.2, y0 + .48, z], [.12, y0 + .15, z + .35], .045, skin);
+  }
   return merge(parts);
 }
 

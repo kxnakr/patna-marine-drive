@@ -1,7 +1,7 @@
 // Ground from the OSM landcover raster (city, Ganga water, sand bars, parks, maidans, fields),
 // the river surface, and ghats (steps down to the water at the real ghat locations).
 import * as THREE from 'three';
-import { riverSurface } from '../river.js';
+import { riverSurface, riverDepthTexture } from '../river.js';
 import { GROUND, WATER_Y } from './data.js';
 import { Tiles } from './batch.js';
 
@@ -89,12 +89,13 @@ export function landTexture(land) {
 }
 
 // Ganga surface: same silt-flow look as the compressed world, as one large subdivided plane.
-export function buildWater(land, waterNormal, sky) {
+export function buildWater(land, waterNormal, sky, model = null) {   // [rx-water] model: RiverModel for the depth texture
   const ex = land.x1 - land.x0, ez = land.z1 - land.z0;
   const geometry = new THREE.PlaneGeometry(ex,ez).rotateX(-Math.PI/2)
     .translate((land.x0+land.x1)*.5,WATER_Y,(land.z0+land.z1)*.5);
-  const { material, flow } = riverSurface(waterNormal,sky,0);
+  const { material, flow } = riverSurface(waterNormal,sky,0,model ? riverDepthTexture(model, WATER_Y) : null);   // [rx-water]
   const mesh = new THREE.Mesh(geometry,material);
+  mesh.receiveShadow = true;   // [rx-water] bridge, boat and parapet shadows fall on the silty water
   mesh.name = 'Ganga river';
   return { mesh, flow };
 }

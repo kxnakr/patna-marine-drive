@@ -81,3 +81,7 @@ The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin)
 - Poly Haven (CC0), in `assets/tex/road/` (2k, recompressed; rough maps 1k): asphalt_pit_lane (asphalt aggregate), aerial_asphalt_01 (macro wear, cracks and patches), concrete_wall_008 (barriers, kerbs, viaduct concrete, sign pedestals), dry_ground_01 (median earth). The asphalt shader also reuses coast_sand_01 and the median shader reuses grass_ground.
 - Fonts (SIL Open Font License 1.1, licence texts in `assets/fonts/`): Noto Sans Devanagari (Noto Project Authors) and Overpass (Delve Withrington, Dave Bailey, Thomas Jockin), used for the highway signs.
 - Lane markings, cracks, patches, sand drifts, kerb paint, road studs, sign faces, weathering and sign steel are procedural (src/realmap/road-look.js, src/realmap/highway-signs.js).
+## River water and boats (rx-water)
+- `assets/tex/boat/weathered_brown_planks_*` (diffuse, normal GL, roughness, 1k): "Weathered Brown Planks" from Poly Haven (polyhaven.com), CC0. Used for the country boat (naav) hulls.
+- `assets/tex/water/ganga_ripples_nor.jpg` is an original tileable wind-ripple normal map made for this project with `tools/water-normal.py` (inverse FFT of a directional wave spectrum).
+- The water hyacinth, flotsam and boatmen are built in code.
