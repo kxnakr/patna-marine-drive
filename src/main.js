@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import * as C from './config.js';
 import { buildDiara } from './diara.js';
 import { buildWorld } from './world.js';
-import { makeSky, loadSkyLighting, skyReflection, installAtmosphericDepth } from './sky.js';
+import { makeSky, loadSkyLighting, skyReflection, installAtmosphericDepth, bakeDayEnvironment, SUN_DAY } from './sky.js';
 import { streetContacts } from './scene-detail.js';
 import { createWeather } from './weather.js';
 import { screenEffects } from './screen-effects.js';
@@ -42,7 +42,8 @@ function pixelLimit() {
 let renderScale = pixelLimit();
 renderer.setPixelRatio(renderScale);
 renderer.setSize(innerWidth, innerHeight, false);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
+// rx-light: AgX keeps highlights neutral (no ACES orange/saturation push); exposure is set per time of day
+renderer.toneMapping = THREE.AgXToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -56,8 +57,9 @@ const [{ sky, uniforms: skyU }, lighting] = await Promise.all([
   makeSky(), loadSkyLighting(), loadAll(renderer, quality),
 ]);
 scene.add(sky);
+// rx-light: the day IBL is baked from the visible sky and a sunlit dusty ground
+lighting.day = bakeDayEnvironment(renderer, sky, skyU, new THREE.Color(0.34, 0.30, 0.25));
 const reflectionsFor = skyReflection(renderer, lighting);
-const SUN_DAY = new THREE.Vector3(-.28, .235, -.96).normalize();
 const SUN_GOLD = new THREE.Vector3(-.28, .075, -.96).normalize();
 const MOON = new THREE.Vector3(.83, .32, .55).normalize();
 
@@ -65,22 +67,29 @@ const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); scene.add(hemi);
 let shadowAt = 0;
 const sun = new THREE.DirectionalLight(0xffffff, 1);
 sun.castShadow = true;
-const shadowSize = quality.ultra ? 3072 : quality.high ? 2048 : quality.low ? 1024 : 1536;
+// rx-light: one camera-following sun shadow, pushed ahead of the view (most of the box is in
+// front of the camera) and snapped to its own texel grid so edges don't crawl. ~5-7 cm texels.
+const shadowSize = quality.ultra ? 4096 : quality.high ? 2048 : quality.low ? 1024 : 1536;
+const shadowHalf = quality.ultra ? 80 : quality.high ? 70 : quality.low ? 45 : 58;
 sun.shadow.mapSize.set(shadowSize, shadowSize);
-Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 480 });
-sun.shadow.bias = -0.00016; sun.shadow.normalBias = 0.025;
+Object.assign(sun.shadow.camera, { left: -shadowHalf, right: shadowHalf, top: shadowHalf, bottom: -shadowHalf, near: 1, far: 560 });
+sun.shadow.bias = -0.00012; sun.shadow.normalBias = 0.04;
 scene.add(sun, sun.target);
 scene.fog = new THREE.FogExp2(0x0b1018, 0.002);
 
 const realmap = REAL ? await import('./realmap/index.js') : null;
 const world = REAL ? await realmap.buildRealWorld(scene, quality, { infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1', sky: skyU }) : buildWorld(scene, quality, skyU);
 const weather = createWeather(scene,quality,Q.get('weather'));
-const post = Q.get('fx') !== '0' && (quality.high || Q.get('fx') === '1')
-  ? screenEffects(renderer,!REAL,quality.ultra || Q.get('fx') === '1') : null;
+// rx-light: the grade runs on every preset except low; GTAO is half-res on high, full on ultra,
+// off on balanced/low. ?ao=0|1 overrides, P toggles it in game.
+const aoMode = Q.get('ao') === '0' ? false : Q.get('ao') === '1' ? 'half' : quality.ultra ? 'full' : quality.high ? 'half' : false;
+const post = Q.get('fx') !== '0' && (!quality.low || Q.get('fx') === '1')
+  ? screenEffects(renderer,!REAL,quality.ultra || Q.get('fx') === '1',{ ao: aoMode }) : null;
 if (!REAL) buildDiara(scene, world);
 // real lights borrowed from the nearest street lamps (fixed count, so no shader recompiles)
 const LAMP_N = quality.ultra ? 5 : quality.low ? 1 : quality.high ? 3 : 2, lampLights = [];
-for (let i = 0; i < LAMP_N; i++) { const l = new THREE.PointLight(0xffe6c4, 0, 34, 1.4); scene.add(l); lampLights.push(l); }
+// rx-light: ~3000 K street LED, warm but not sodium-orange
+for (let i = 0; i < LAMP_N; i++) { const l = new THREE.PointLight(0xffd6a8, 0, 34, 1.4); scene.add(l); lampLights.push(l); }
 function updateLampLights(fx, fz) {
   const near = world.lampPos.filter((p) => Math.abs(p[2] - fz) < 120)
     .map((p) => [p, (p[0] - fx) ** 2 + (p[2] - fz) ** 2]).sort((a, b) => a[1] - b[1]);
@@ -125,11 +134,15 @@ const sound = new Sound();
 const T0 = Q.get('time');
 let night = T0 === 'night' ? 1 : 0, nightTarget = night, gold = T0 === 'night' || T0 === 'day' ? 0 : 1, goldTarget = gold;
 const cN = { hs: new THREE.Color(0x2a3a58), hg: new THREE.Color(0x0c0c10), fog: new THREE.Color(0x0d121c) };
-const cD = { hs: new THREE.Color(0xc4d6e8), hg: new THREE.Color(0x6f6450), fog: new THREE.Color(0xb7bcbc) };
-const cG = { hs: new THREE.Color(0xbac7d4), hg: new THREE.Color(0x807368), fog: new THREE.Color(0xc8b7ac), sun: new THREE.Color(0xffb16c) };
+// rx-light: day = hazy Indo-Gangetic afternoon; the fog colour is also the sky's horizon haze
+const cD = { hs: new THREE.Color(0xc4d6e8), hg: new THREE.Color(0x6f6450), fog: new THREE.Color().setRGB(.57, .615, .66) };
+const cG = { hs: new THREE.Color(0xbac7d4), hg: new THREE.Color(0x807368), fog: new THREE.Color(0xcfae94), sun: new THREE.Color(0xffa860) };
 const tmpC = new THREE.Color(), sunDir = new THREE.Vector3();
 const stormColor = new THREE.Color(0x747e84), winterColor = new THREE.Color(0xa6acae);
 let lampN = night, lightingNight = -1, lightingGold = -1;
+// rx-light: daylight balance (sun : sky ~ 4 : 1 on the ground, as on a dusty clear afternoon)
+const DAY = { sun: +(Q.get('sun') ?? 6), env: +(Q.get('env') ?? .7), exposure: +(Q.get('exp') ?? 1.38),
+  fog: +(Q.get('fogd') ?? .00048), haze: +(Q.get('haze') ?? .7) };
 function applyNight(n, g = gold) {
   // g = golden hour (sunset over the Ganga, low sun in the west), n = night
   const storm = weather.rain, winter = weather.fog, flash = weather.flash;
@@ -141,20 +154,23 @@ function applyNight(n, g = gold) {
   world.setLight?.(n, g, skyU.uSun.value);
   world.setWetness?.(weather.wetness);
   hemi.color.copy(cD.hs).lerp(cG.hs, g).lerp(cN.hs, n); hemi.groundColor.copy(cD.hg).lerp(cG.hg, g).lerp(cN.hg, n);
-  hemi.intensity = ((1.30 - g * .16) * (1 - n) + .50 * n) * (1-storm*.29) + flash*.95;
+  // The baked sky IBL is the daylight fill; the hemisphere light only lifts dusk and night.
+  hemi.intensity = ((.12 + g * .22) * (1 - n) + .50 * n) * (1-storm*.29) + storm*(1-n)*.55 + flash*.95;
   sun.castShadow = !quality.low || n < 0.65;
   const moonlight = THREE.MathUtils.smoothstep(n,.52,.93);
-  sun.color.set(0xffe2bc).lerp(cG.sun,g).lerp(cN.hs,moonlight*.66);
-  sun.intensity = (2.8-g*.9) * (1-n) ** 2.1 * (1-storm*.90) + .24 * moonlight + flash*1.8;
+  sun.color.set(0xfff0dc).lerp(cG.sun,g).lerp(cN.hs,moonlight*.66);
+  sun.intensity = (DAY.sun-g*(DAY.sun-3.0)) * (1-n) ** 2.1 * (1-storm*.90) * (1-winter*.6) + .24 * moonlight + flash*1.8;
   sunDir.copy(SUN_DAY).lerp(SUN_GOLD,g).lerp(MOON,moonlight).normalize();
   scene.fog.color.copy(tmpC.copy(cD.fog).lerp(cG.fog,g).lerp(cN.fog,n))
     .lerp(stormColor,storm*.62).lerp(winterColor,winter*(1-n*.75));
-  scene.fog.density = .00079 + g*.00033 + n*.0011 + storm*.0021 + winter*.0105;
+  scene.fog.density = DAY.fog + g*.00033 + n*.0011 + storm*.0021 + winter*.0105;
+  skyU.uHaze.value.copy(scene.fog.color);
+  skyU.uHazeAmount.value = THREE.MathUtils.lerp(DAY.haze*(1-n*.6), .97, winter); skyU.uHazeFall.value = 7.5 - winter*6.3;
   if (n !== lightingNight || g !== lightingGold) {
     scene.environment = reflectionsFor(n,g); lightingNight=n; lightingGold=g;
   }
-  scene.environmentIntensity = THREE.MathUtils.lerp(1.02, .62, n);
-  renderer.toneMappingExposure = 0.95 + n * 0.25 + g * 0.08;
+  scene.environmentIntensity = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.env, .8, g), .62, n);
+  renderer.toneMappingExposure = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY.exposure, 1.05, g), .95, n);
   hud.clock(n, g);
 }
 applyNight(night);
@@ -213,7 +229,7 @@ addEventListener('wheel', (e) => { camS.zoom = Math.max(0.6, Math.min(2.2, camS.
 // ---------- camera ----------
 const v3 = new THREE.Vector3(), look = new THREE.Vector3();
 const shadowX = new THREE.Vector3(), shadowY = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-const shadowFocus = new THREE.Vector3();
+const shadowFocus = new THREE.Vector3(), shadowAhead = new THREE.Vector3();
 const ad = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 const cameraHit = new THREE.Vector3(), cameraAnchor = new THREE.Vector3();
 function easeCameraObstruction(subject, focus, desired, dt) {
@@ -368,13 +384,16 @@ function updateCamera(dt) {
   const texel = (sun.shadow.camera.right - sun.shadow.camera.left) / shadowSize;
   shadowX.crossVectors(up, sunDir).normalize();
   shadowY.crossVectors(sunDir, shadowX);
-  shadowFocus.set(px, py, pz);
+  // centre the shadow box ~55% of its half-size ahead of the camera, along its view direction
+  const view = shadowAhead.set(0, 0, -1).applyQuaternion(camera.quaternion).setY(0);
+  if (view.lengthSq() > 1e-4) view.normalize().multiplyScalar(shadowHalf * .55);
+  shadowFocus.set(px + view.x, py, pz + view.z);
   for (const axis of [shadowX, shadowY]) {
     const coordinate = shadowFocus.dot(axis);
     shadowFocus.addScaledVector(axis, Math.round(coordinate / texel) * texel - coordinate);
   }
   sun.target.position.copy(shadowFocus);
-  sun.position.copy(shadowFocus).addScaledVector(sunDir, 300);
+  sun.position.copy(shadowFocus).addScaledVector(sunDir, 320);
 }
 
 // ---------- enter / exit ----------
@@ -500,6 +519,7 @@ function step(dt, draw = true) {
   }
   if (once.has('KeyC')) { camS.mode = (camS.mode + 1) % MODES.length; camS.cine = null; camS.init = false; hud.toast(MODES[camS.mode]); }
   if (once.has('KeyY')) hud.toast(weather.cycle());
+  if (once.has('KeyP') && post) hud.toast(post.setAO(post.ao ? false : (quality.ultra ? 'full' : 'half')) ? 'Ambient occlusion on' : 'Ambient occlusion off');
   if (once.has('F3')) inspector.toggle();
   if (once.has('KeyN')) hud.toast(sound.toggle() ? 'Sound on' : 'Sound off');
   if (once.has('KeyR')) resetCar();
@@ -728,7 +748,9 @@ if (Q.has('capture')) {
   // deterministic stepping for headless checks
   window.__step = (dt, keysDown = [], draw = true) => { keys.clear(); keysDown.forEach((c) => keys.add(c)); step(dt,draw); };
   window.__press = (c) => once.add(c);
-  window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, weather, camS, camera, renderer, crowd, life, police, get hp() { return hp; }, set hp(v) { hp = v; }, interactions, get jack() { return interactions.active; }, get parked() { return parked; }, fullmap };
+  window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, weather, camS, camera, renderer, crowd, life, police, get hp() { return hp; }, set hp(v) { hp = v; }, interactions, get jack() { return interactions.active; }, get parked() { return parked; }, fullmap,
+    // rx-light: headless camera checks (move the camera, refresh the shadow box, render with post)
+    sun, post, draw() { renderer.shadowMap.needsUpdate = true; drawFrame(); } };
 } else {
   // Resolve and upload the first visible frame while the loading screen is still up.
   updateCamera(.016);

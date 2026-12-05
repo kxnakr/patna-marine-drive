@@ -247,6 +247,7 @@ export function installThelas(scene, world, spots) {
     const mesh = new THREE.InstancedMesh(part.geometry, part.material, kit.length);
     kit.forEach((tf, i) => mesh.setMatrixAt(i, m.multiplyMatrices(tf,part.matrixWorld)));
     mesh.receiveShadow = true;
+    mesh.castShadow = !part.material.transparent;   // rx-light: carts sit on the ground
     scene.add(mesh); meshes.push(mesh);
     if (part.material.emissiveIntensity > 1) {
       world.nightSet.push((n) => { part.material.emissiveIntensity = .25 + n * 2.4; });

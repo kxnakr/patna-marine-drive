@@ -253,7 +253,9 @@ export function realLife(scene, world, quality = {}) {
             if (tint) im.setColorAt(k, new THREE.Color([0x3a3a3c, 0x2a2a2e, 0xb02020, 0x2a50b0, 0x7a1a2a, 0x9a9ea2, 0xffffff, 0xffffff][(r * 8) | 0]));
             o.position.set(v.x, v.y + (bike ? 0 : 0.02), v.z); o.rotation.set(0, v.yaw, bike ? -0.08 : 0); o.updateMatrix(); im.setMatrixAt(k, o.matrix);
           });
-          im.castShadow = false; im.receiveShadow = true; scene.add(im); meshes.push(im);
+          // rx-light: parked rows cast sun shadows from their bulk parts only (badges/lenses add calls, not shade)
+          const tris = (part.geo.index ? part.geo.index.count : part.geo.attributes.position.count) / 3;
+          im.castShadow = !part.mat.transparent && tris > 400; im.receiveShadow = true; scene.add(im); meshes.push(im);
         }
         W.sceneryRow(meshes, l.map((v) => new THREE.Vector3(v.x, v.y + 1, v.z)), bike ? 170 : 240);
       }

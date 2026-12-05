@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 
+// rx-light: afternoon sun of the baked Poly Haven sky (qwantani_afternoon_puresky): 40.9 deg up, WSW.
+// Frame: x north, z east. The sunset and moon keep the same azimuth family.
+const SUN_ALT = 40.87 * Math.PI / 180, SUN_H = new THREE.Vector2(-.28, -.96).normalize();
+export const SUN_DAY = new THREE.Vector3(SUN_H.x * Math.cos(SUN_ALT), Math.sin(SUN_ALT), SUN_H.y * Math.cos(SUN_ALT));
+const FOG_SUN = `vec3(${SUN_H.x.toFixed(4)},0.,${SUN_H.y.toFixed(4)})`;
+
 export function installAtmosphericDepth() {
   const chunks = THREE.ShaderChunk;
+  chunks.fog_pars_fragment = chunks.fog_pars_fragment.replace('#ifdef USE_FOG', '#ifdef USE_FOG\n#define FOG_SUN ' + FOG_SUN);
   for (const name of ['fog_pars_vertex','fog_pars_fragment']) {
     chunks[name] = chunks[name].replace('varying float vFogDepth;',
       'varying vec3 fogViewPosition; varying float fogAltitude;');
@@ -17,15 +24,24 @@ export function installAtmosphericDepth() {
     'float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );',
     `float lowAir=exp(-max(0.,(fogAltitude+cameraPosition.y)*.5+6.)*.008);
      float opticalDepth=fogDensity*vFogDepth*mix(.39,1.06,lowAir);
-     float fogFactor=1.-exp(-opticalDepth*(.17+opticalDepth*.61));`);
+     float fogFactor=1.-exp(-opticalDepth*(.17+opticalDepth*.61));`).replace('gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );', `
+    // rx-light: aerial perspective. Haze is brighter and warmer toward the sun (forward
+    // scattering) and a touch cooler away from it, so distance reads as air, not paint.
+    vec3 fogRay=normalize((vec4(fogViewPosition,0.)*viewMatrix).xyz);
+    float fogSun=max(0.,dot(normalize(vec3(fogRay.x,max(fogRay.y,0.)*.5,fogRay.z)),FOG_SUN));
+    vec3 hazeColor=fogColor*mix(vec3(.95,.985,1.04),vec3(1.10,1.05,.97),fogSun*fogSun)*(1.+.38*pow(fogSun,8.));
+    gl_FragColor.rgb=mix(gl_FragColor.rgb,hazeColor,fogFactor);`);
 }
 
 const stages = ['day', 'dusk', 'night'];
 const url = (stage, extension) => new URL('../assets/hdri/patna-' + stage + extension, import.meta.url);
+// rx-light: the day dome is a graded upper-hemisphere crop of Poly Haven's CC0
+// qwantani_afternoon_puresky, rotated so its sun sits on SUN_DAY (texel = HDR radiance / 0.9).
+const skyUrl = (stage) => stage === 'day' ? new URL('../assets/hdri/day-sky.webp', import.meta.url) : url(stage, '.webp');
 
 export async function makeSky() {
   const loader = new THREE.TextureLoader();
-  const maps = await Promise.all(stages.map(stage => loader.loadAsync(url(stage, '.webp').href)));
+  const maps = await Promise.all(stages.map(stage => loader.loadAsync(skyUrl(stage).href)));
   for (const map of maps) {
     map.colorSpace = THREE.SRGBColorSpace;
     map.wrapS = THREE.RepeatWrapping;
@@ -34,6 +50,8 @@ export async function makeSky() {
     uDay: { value: 1 }, uGold: { value: 1 }, uStorm: { value: 0 }, uFlash: { value: 0 },
     daySky: { value: maps[0] }, duskSky: { value: maps[1] }, nightSky: { value: maps[2] },
     uSun: { value: new THREE.Vector3() },
+    // rx-light: the same haze colour the fog uses, so far ground melts into the horizon
+    uHaze: { value: new THREE.Color(0xb7bcbc) }, uHazeAmount: { value: .7 }, uHazeFall: { value: 7.5 }, uSkyGain: { value: 1 },
   };
   const material = new THREE.ShaderMaterial({
     uniforms, side: THREE.BackSide, depthWrite: false, fog: false,
@@ -45,8 +63,8 @@ export async function makeSky() {
       }`,
     fragmentShader: `varying vec3 direction;
       uniform sampler2D daySky, duskSky, nightSky;
-      uniform float uDay, uGold, uStorm, uFlash;
-      uniform vec3 uSun;
+      uniform float uDay, uGold, uStorm, uFlash, uHazeAmount, uHazeFall, uSkyGain;
+      uniform vec3 uSun, uHaze;
       void main() {
         vec3 ray = normalize(direction);
         float altitude = asin(clamp(ray.y, -1., 1.));
@@ -54,23 +72,27 @@ export async function makeSky() {
         float az = atan(ray.z, ray.x) * .15915494;
         vec2 uv = vec2(az + .90802, clamp(altitude * .63661977, .001, .999));
         vec3 light;
+        vec3 day = texture2D(daySky,uv).rgb * uSkyGain;
         if (uGold > .999) light = texture2D(duskSky,uv).rgb;
-        else if (uGold < .001) light = texture2D(daySky,uv).rgb;
-        else light = mix(texture2D(daySky,uv).rgb,texture2D(duskSky,uv).rgb,uGold);
+        else if (uGold < .001) light = day;
+        else light = mix(day,texture2D(duskSky,uv).rgb,uGold);
         if (uDay < .999) {
           vec3 dark = texture2D(nightSky, vec2(az + .45446, uv.y)).rgb;
           light = mix(dark, light, uDay);
         }
-        float low = exp(-max(0.,ray.y)*10.);
+        // Indo-Gangetic dust: a thick, warm-grey haze band over the plain (same model as the fog).
+        float low = exp(-max(0.,ray.y)*uHazeFall);
+        float s = max(0.,dot(normalize(vec3(ray.x,max(ray.y,0.)*.5,ray.z)),vec3(${SUN_H.x.toFixed(4)},0.,${SUN_H.y.toFixed(4)})));
+        vec3 haze = uHaze*mix(vec3(.95,.985,1.04),vec3(1.10,1.05,.97),s*s)*(1.+.38*pow(s,8.));
+        light = mix(light, haze, (ray.y < 0. ? 1. : low) * uHazeAmount);
         float a = max(0., dot(ray,normalize(uSun)));
         float forward = pow(a,7.);
-        vec3 air = mix(vec3(.455,.519,.584),vec3(.51,.356,.246),uGold);
-        light = mix(light,air,low*uDay*.18);
         light += vec3(.13,.058,.024)*forward*low*uDay*uGold;
         vec3 overcast = mix(vec3(.31,.37,.41),vec3(.065,.090,.13),max(0.,ray.y));
         light = mix(light, overcast * (.22+.78*uDay),uStorm*.84);
         light += uFlash * vec3(.48,.59,.75) * (.65+.35*low);
         gl_FragColor = vec4(light, 1.);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
@@ -81,8 +103,33 @@ export async function makeSky() {
   return { sky, uniforms };
 }
 
+// rx-light: the day reflection/irradiance atlas comes from the same sky dome plus a
+// sunlit dusty ground, so the image-based fill matches what the player sees. The sun
+// disc itself is left to the shadow-casting DirectionalLight.
+export function bakeDayEnvironment(renderer, sky, uniforms, ground) {
+  const saved = { day: uniforms.uDay.value, gold: uniforms.uGold.value, storm: uniforms.uStorm.value, flash: uniforms.uFlash.value };
+  uniforms.uDay.value = 1; uniforms.uGold.value = 0; uniforms.uStorm.value = 0; uniforms.uFlash.value = 0;
+  const scene = new THREE.Scene();
+  const dome = new THREE.Mesh(sky.geometry, sky.material); dome.frustumCulled = false; scene.add(dome);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(4000, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: ground }));
+  floor.position.y = -2; scene.add(floor);
+  const cube = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType });
+  const camera = new THREE.CubeCamera(.5, 5000, cube);
+  const tone = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
+  camera.update(renderer, scene);
+  renderer.toneMapping = tone;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const target = pmrem.fromCubemap(cube.texture);
+  pmrem.dispose(); cube.dispose(); floor.geometry.dispose(); floor.material.dispose();
+  uniforms.uDay.value = saved.day; uniforms.uGold.value = saved.gold;
+  uniforms.uStorm.value = saved.storm; uniforms.uFlash.value = saved.flash;
+  target.texture.colorSpace = THREE.LinearSRGBColorSpace;
+  return target.texture;
+}
+
 export async function loadSkyLighting() {
-  const entries = await Promise.all(stages.map(async stage => {
+  const entries = await Promise.all(['dusk', 'night'].map(async stage => {
     const response = await fetch(url(stage, '.env.gz'));
     if (!response.ok) throw new Error('Missing sky lighting for ' + stage);
     const stream = response.body.pipeThrough(new DecompressionStream('gzip'));

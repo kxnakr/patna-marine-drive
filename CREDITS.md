@@ -51,7 +51,7 @@ These are retargeted onto the avatars above; only the skeleton motion is used, r
 - Tree: tree_small_02 by Rico Cilliers (thinned LOD1)
 - Textures: asphalt_02, brick_pavement_02, concrete_pavers_02, brushed_concrete, coast_sand_01, grass_ground, concrete_wall_001, beige_wall_001
 - City-side mud (`assets/tex/city/`, 1k diffuse): dry_mud_field_001 (Rob Tuytel, Rico Cilliers), dry_ground_01 (Rob Tuytel), brown_mud_02 (Rob Tuytel)
-- HDRIs: kloppenheim_02_puresky, kloppenheim_06_puresky. The visible sky textures are graded crops of these panoramas. The reflection atlases combine their lighting with a capture of the local 3D street. The roadside tree LOD and foliage cards derive from tree_small_02.
+- HDRIs: qwantani_afternoon_puresky (https://polyhaven.com/a/qwantani_afternoon_puresky, CC0) is the day sky: `assets/hdri/day-sky.webp` is its upper hemisphere, rotated so its sun matches the in-game sun, with the camera's lens flare removed. The day reflection/irradiance atlas is baked at load time from that sky. kloppenheim_02_puresky and kloppenheim_06_puresky give the dusk and night skies; their reflection atlases combine their lighting with a capture of the local 3D street. The roadside tree LOD and foliage cards derive from tree_small_02.
 
 Before publishing, check the Free Standard licence terms for the three avatars that use it.
 
@@ -73,3 +73,7 @@ The original Golghar model uses the profile and height described by [Bihar Touri
 
 ## Patna mohalla (city side)
 The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin) and the grill texture are procedural, drawn in code (`src/city-atlas.js`, `src/city-houses.js`). The ground blends the CC0 Poly Haven mud textures listed above (`src/city-ground.js`).
+
+## Code
+
+- `lib/addons/GTAOPass.js`, `Pass.js`, `GTAOShader.js`, `PoissonDenoiseShader.js`, `CopyShader.js`, `SimplexNoise.js`: three.js r170 examples (MIT). GTAOPass is patched to accept an external depth buffer without its own normal pass.
