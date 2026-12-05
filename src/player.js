@@ -131,6 +131,14 @@ function tyreContact(source, contactY) {
 }
 
 // ---------- the drivable vehicle ----------
+let headlightRig = null;
+function sharedHeadlight(scene) {
+  if (headlightRig) return headlightRig;
+  const rig = new THREE.Group(), spot = new THREE.SpotLight(0xfff2dc, 0, 80, 0.48, 0.55, 1.1);
+  rig.add(spot, spot.target); scene.add(rig);
+  return headlightRig = { rig, spot, owner: null };
+}
+
 export class PlayerVehicle {
   constructor(scene, type, variant, options = {}) {
     this.type = type; this.P = TYPES[type]; this.variant = variant;
@@ -282,15 +290,14 @@ export class PlayerVehicle {
     this.synth = !hasLamp;
     if (!hasLamp) { this.headMat.dispose(); this.tailMat.dispose(); this.headMat = lampGlowMat(); this.tailMat = lampGlowMat(); this.body.add(new THREE.Mesh(vd.head, this.headMat), new THREE.Mesh(vd.tail, this.tailMat)); }
     // headlights
-    this.spot = new THREE.SpotLight(0xfff2dc, 0, 80, 0.48, 0.55, 1.1);
-    this.spot.position.set(0, 0.9, vd.L / 2); this.spot.target.position.set(0, -0.4, vd.L / 2 + 22);
-    if (!this.trafficOnly) this.body.add(this.spot, this.spot.target);
+    // One headlight SpotLight is shared by every player vehicle and is never hidden: the number of
+    // visible lights is baked into every lit shader, so toggling one recompiles them all.
+    if (!this.trafficOnly) this.headlight = sharedHeadlight(scene);
     const bg = new THREE.PlaneGeometry(1, 1); bg.rotateX(-Math.PI / 2); bg.translate(0, 0, 0.5);
     this.beamMat = new THREE.MeshBasicMaterial({ map: beamMap ||= beamTexture(), color: 0xfff0d0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0 });
     this.beam = new THREE.Mesh(bg, this.beamMat); this.beam.scale.set(type === 'bike' ? 5 : 8, 1, type === 'bike' ? 12 : 20); this.beam.position.set(0, 0.07, vd.L / 2); this.beam.renderOrder = 4;
     if (!this.trafficOnly) this.group.add(this.beam);
     scene.add(this.group);
-    this.spot.visible = false;
     this.x = 0; this.z = 0; this.y = 0; this.yaw = 0; this.vx = 0; this.vz = 0; this.spin = 0;
     this.steer = 0; this.speed = 0; this.vf = 0; this.slip = 0; this.pitch = 0; this.roll = 0;
     this.driven = false; this.braking = false; this.impact = 0; this.lean = 0;
@@ -298,13 +305,14 @@ export class PlayerVehicle {
   }
   get r() { return this.dims.W / 2 + 0.3; }
   getDoor(side) { return this.doors.get(side); }
-  setDriven(d) { this.driven = d; this.driver.visible = d; this.spot.visible = d; for (const m of this.riderMeshes || []) m.visible = d && !this.driver.children.length; }
+  setDriven(d) { this.driven = d; this.driver.visible = d; if (!d && this.headlight?.owner === this) { this.headlight.spot.intensity = 0; this.headlight.owner = null; } for (const m of this.riderMeshes || []) m.visible = d && !this.driver.children.length; }
   dispose() {
     this.group.removeFromParent();
     for (const geometry of this.ownedGeometry) geometry.dispose();
     for (const material of this.tyreMaterials) material.dispose();
     this.headMat.dispose(); this.tailMat.dispose(); this.centerStopMat?.dispose(); this.beamMat.dispose();
-    this.contact?.geometry.dispose(); this.beam.geometry.dispose(); this.spot.dispose();
+    this.contact?.geometry.dispose(); this.beam.geometry.dispose();
+    if (this.headlight?.owner === this) { this.headlight.spot.intensity = 0; this.headlight.owner = null; }
     for (const mat of this.paint.values()) mat.dispose();
   }
 
@@ -490,7 +498,14 @@ export class PlayerVehicle {
     if (this.synth) this.tailMat.color.setRGB(tl, tl * .08, tl * .04);
     else this.tailMat.emissiveIntensity = night * on * .55 + (this.braking ? 1.65 : .018);
     if (this.centerStopMat) this.centerStopMat.emissiveIntensity = this.braking ? 2.1 : 0;
-    this.spot.intensity = night * on * 70;
+    const lamp = this.headlight;
+    if (lamp && this.driven) {
+      lamp.owner = this;
+      lamp.rig.position.copy(g.position); lamp.rig.rotation.set(this.slope || 0, this.yaw, 0, 'YXZ');
+      lamp.spot.position.set(0, this.lift + 0.9, this.dims.L / 2);
+      lamp.spot.target.position.set(0, this.lift - 0.4, this.dims.L / 2 + 22);
+      lamp.spot.intensity = night * 70;
+    }
     this.beamMat.opacity = night * on * 0.22;
   }
 }

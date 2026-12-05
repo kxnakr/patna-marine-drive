@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { turn } from './interp.js';
 import * as C from './config.js';
 import { TYPES } from './vehicles.js';
 import { rng } from './geo.js';
@@ -649,7 +650,12 @@ export class Traffic {
     for (const l of L) l.length = 0;
     for (const v of V) if (v.active) L[v.lane].push(v);
     for (const l of L) { l.sort((a, b) => a.s - b.s); for (let i = 0; i < l.length; i++) l[i].idx = i; }
-    for (let i = 0; i < n; i++) if (V[i].active) this.findLead(V[i], obstacles);
+    for (let i = 0; i < n; i++) {
+      const v = V[i];
+      if (!v.active) { v.wasSet = false; continue; }
+      this.findLead(v, obstacles);
+      v.wasX = v.x; v.wasY = v.y; v.wasZ = v.z; v.wasYaw = v.yaw; v.wasPitch = v.pitch || 0; v.wasRoll = v.roll || 0; v.wasRot = v.wrot || 0; v.wasSet = true;
+    }
     for (let i = 0; i < n; i++) {
       const v = V[i];
       if (!v.active) {
@@ -847,7 +853,8 @@ export class Traffic {
     }
   }
 
-  writeMatrices() {
+  // alpha blends each moving vehicle between its last two ticks (see src/interp.js)
+  writeMatrices(alpha = 1) {
     const m = this._m, q = this._q, e = this._e, p = this._p, sc = this._s;
     const col = this._color, carTransform = this._carTransform, seatTransform = this._occupantTransform;
     const night = this.lights ?? this.night, cam = this.cam, fogLamp = this.env?.fogLamp || 0;   // env-life: headlights on at dusk, in rain and fog
@@ -871,6 +878,13 @@ export class Traffic {
     this.selectDetails(candidates);
     for (const detail of this.details.values()) detail.group.visible = false;
     for (const [v, d] of candidates) {
+      const simX = v.x, simY = v.y, simZ = v.z, simYaw = v.yaw, simPitch = v.pitch, simRoll = v.roll, simRot = v.wrot;
+      const blend = alpha < 1 && v.wasSet && v.active && (simX - v.wasX) ** 2 + (simZ - v.wasZ) ** 2 < 25;
+      if (blend) {
+        v.x = v.wasX + (simX - v.wasX) * alpha; v.y = v.wasY + (simY - v.wasY) * alpha; v.z = v.wasZ + (simZ - v.wasZ) * alpha;
+        v.yaw = turn(v.wasYaw, simYaw, alpha); v.pitch = v.wasPitch + ((simPitch || 0) - v.wasPitch) * alpha;
+        v.roll = v.wasRoll + ((simRoll || 0) - v.wasRoll) * alpha; v.wrot = turn(v.wasRot, simRot || 0, alpha);
+      }
       const detail = this.details.get(v);
       const cutoff = this.quality.ultra ? 205 : this.quality.high ? 145 : this.quality.low ? 58 : 118;
       const far = !detail && v.renderFar && d > cutoff + (v.wasFar ? -12 : 12);
@@ -939,6 +953,7 @@ export class Traffic {
         sc.set(v.type === 'bike' ? 4 : 6, 1, v.type === 'bike' ? 9 : 15);
         this.beams.setMatrixAt(bi++, m.compose(p, q, sc));
       }
+      if (blend) { v.x = simX; v.y = simY; v.z = simZ; v.yaw = simYaw; v.pitch = simPitch; v.roll = simRoll; v.wrot = simRot; }
     }
     for (const group of this.groups) if (group.caster) {
       group.caster.visible = group.caster.count > 0;

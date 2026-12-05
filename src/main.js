@@ -27,6 +27,7 @@ import { Sound } from './audio.js';
 import { createFullMap } from './fullmap.js';
 import { loadAll, loadHi, A, VARIANTS, seatedPerson } from './assets.js';
 import { createCityLife } from './env/city-life.js';
+import { remember, blendIn, blendOut } from './interp.js';
 
 const Q = new URLSearchParams(location.search);
 // real-roads: the real-scale OSM corridor (src/realmap/) is the default; ?map=compact = the compressed 3 km world
@@ -178,6 +179,7 @@ const stormColor = new THREE.Color(0x747e84), winterColor = new THREE.Color(0xa6
 const moonColor = new THREE.Color(0x9fb4d8), rainTint = new THREE.Color(), rainDay = new THREE.Color(.55, .64, .72), rainNight = new THREE.Color(.13, .155, .2);
 const flashDir = new THREE.Vector3(), lightDir = new THREE.Vector3(.3, 1, .2).normalize();
 let lampN = 0, lightingNight = -1, lightingGold = -1, lastFlash = 0;
+let nightShadows = true;
 // rx-light: daylight balance (sun : sky ~ 4 : 1 on the ground, as on a dusty clear afternoon)
 function lightOption(name, fallback) {
   const raw = Q.get(name), value = Number(raw);
@@ -256,7 +258,8 @@ function applyNight() {
   const discPeak = Math.max(trans[0], 1e-4), discGain = .6 + .9 * Math.min(1, trans[1] / trans40[1]);
   skyU.uSunDisc.value.setRGB(trans[0] / discPeak, trans[1] / discPeak, trans[2] / discPeak).multiplyScalar(discVis * discGain);
   sun.intensity = sunI + moonL + flash * 1.8;
-  sun.castShadow = !quality.low || n < 0.65;
+  // castShadow stays constant (toggling it recompiles every lit shader); the low preset drops the night shadow pass instead
+  nightShadows = !quality.low || n < 0.65; sun.shadow.intensity = nightShadows ? 1 : 0;
   // the haze glows toward whichever light is up
   const hx = sunAlt > -6 * DEG ? ENV.sun.dir : ENV.moon.dir, hl = Math.hypot(hx[0], hx[2]) || 1;
   FOG_SUN_DIR.x = hx[0] / hl; FOG_SUN_DIR.y = 0; FOG_SUN_DIR.z = hx[2] / hl;
@@ -742,7 +745,7 @@ function step(dt, draw = true) {
     if (!REAL && (Math.abs(v.x) <= 9 || Math.abs(v.y) >= 3)) continue;
     threats.push({ x: v.x, y: v.y, z: v.z, width: v.dims.W, fast: v.speed > 2, spd: v.speed, vx: Math.sin(v.yaw) * v.speed, vz: Math.cos(v.yaw) * v.speed });
   }
-  updateCamera(dt);
+  if (cameraInStep) updateCamera(dt);
   const ev = crowd.update(t, dt, threats, focus, mode === 'foot' && !wasted && !interactions.active ? walker : null, traffic, solidCars, camera);
   for (const e of ev) {
     if (e.type === 'hitPlayer') {
@@ -800,7 +803,7 @@ function step(dt, draw = true) {
   if (sound.on) sound.ambience(focus, camS.yaw + camS.uYaw, mode === 'car', world.vendorSteam || [],
     traffic.near(focus.x,focus.z,95));
   sound.envUpdate(dt, camera, envAudio(focus));   // env-audio: rain, thunder, wind, birds, river, traffic, crowd
-  if (t >= shadowAt) {
+  if (t >= shadowAt && nightShadows) {
     renderer.shadowMap.needsUpdate = true;
     shadowAt = t + (quality.low ? 1/30 : 1/60) - .001;
   }
@@ -808,10 +811,37 @@ function step(dt, draw = true) {
   if (draw) drawFrame(dt);
 }
 let presentedTime = 0;
-function drawFrame(dt = t - presentedTime) {
+// Headless checks step the camera with the simulation so they stay deterministic. In play the camera and
+// every moving thing are posed per drawn frame, blended between the last two ticks (src/interp.js).
+let cameraInStep = Q.has('capture');
+const walkerShift = { x: 0, y: 0, z: 0, yaw: 0, on: false };
+function blendSubjects(alpha) {
+  const lights = traffic.lights ?? traffic.night;
+  for (const p of parked) { blendIn(p, alpha); p.render(0, lights); }
+  if (blendIn(walker, alpha)) {
+    const now = walker._now, g = walker.group, d = walkerShift;
+    d.x = walker.x - now.x; d.y = walker.y - now.y; d.z = walker.z - now.z; d.yaw = walker.yaw - now.yaw; d.on = true;
+    g.position.x += d.x; g.position.y += d.y; g.position.z += d.z; g.rotation.y += d.yaw;
+  }
+}
+function releaseSubjects() {
+  for (const p of parked) blendOut(p);
+  if (walkerShift.on) {
+    const g = walker.group, d = walkerShift;
+    g.position.x -= d.x; g.position.y -= d.y; g.position.z -= d.z; g.rotation.y -= d.yaw; d.on = false;
+  }
+  blendOut(walker);
+}
+function drawFrame(dt = t - presentedTime, alpha = 1) {
   if (fullmap.open) return;
   presentedTime = t;
-  traffic.writeMatrices();
+  const live = !cameraInStep;
+  if (live) {
+    blendSubjects(alpha);
+    updateCamera(Math.max(.001, dt));
+    if (!quality.low && nightShadows) renderer.shadowMap.needsUpdate = true;
+  }
+  traffic.writeMatrices(live ? alpha : 1);
   world.treeFocus(camera.position.x, camera.position.z);
   world.updateScenery(camera, dt);
   updateContacts?.(camera, crowd.pool.active, mode === 'foot' ? walker : null);
@@ -823,6 +853,7 @@ function drawFrame(dt = t - presentedTime) {
   if (post) post(scene,camera,weather.wetness,quality.budget);
   else renderer.render(scene,camera);
   inspector.renderEnd();
+  if (live) releaseSubjects();
 }
 const carName = (t) => ({ hatch: 'Hatchback', sedan: 'Sedan', suv: 'SUV', auto: 'Auto-rickshaw', bus: 'Bus', truck: 'Truck', bike: 'Motorbike' }[t]);
 
@@ -835,17 +866,36 @@ function advanceSimulation(dt) {
   accumulator = Math.min(accumulator+dt,tick*3);
   let substeps=0;
   while (accumulator >= tick - 1e-5 && substeps++ < 3) {
+    for (const p of parked) remember(p);
+    remember(walker);
     step(tick,false); accumulator = Math.max(0,accumulator-tick);
   }
+  return Math.min(1, accumulator / tick);
+}
+// The display's own frame interval, from the median of recent frames snapped to a common refresh rate.
+const recentFrames = new Float32Array(90), sortedFrames = new Float32Array(90);
+let recentCount = 0, refresh = 1 / 60, halfRate = false, frameIndex = 0, starved = 0;
+function measureRefresh(raw) {
+  recentFrames[recentCount++ % 90] = raw;
+  if (recentCount < 30 || recentCount % 30) return;
+  const n = Math.min(recentCount, 90);
+  sortedFrames.set(recentFrames); const view = sortedFrames.subarray(0, n).sort();
+  const median = view[n >> 2];   // lower quartile: missed frames only ever make an interval longer
+  let best = refresh, error = Infinity;
+  for (const hz of [240, 165, 144, 120, 100, 90, 75, 72, 60, 50, 48, 30]) { const e = Math.abs(1 / hz - median); if (e < error) { error = e; best = 1 / hz; } }
+  refresh = best;
 }
 function frame(now) {
   const raw = Math.max(0, (now - last) / 1000); last = now;
   if (raw === 0) { requestAnimationFrame(frame); return; }
+  // A display faster than the machine can feed at full detail is driven at half its rate, evenly.
+  if (halfRate && (frameIndex++ & 1)) { last -= raw * 1000; requestAnimationFrame(frame); return; }
   const dt = Math.min(.055, raw);
+  if (raw < .30 && !document.hidden) measureRefresh(halfRate ? raw / 2 : raw);
   if (!quality.ultra && raw < .30 && !document.hidden) {
     if (!sampleStart) sampleStart = now;
     sampleCount++;
-    if (raw > .022) lateFrames++;
+    if (raw > (halfRate ? refresh * 2 : refresh) * 1.5 + .001) lateFrames++;
     if (now - sampleStart >= 2000 && sampleCount >= 12) {
       const missed = lateFrames / sampleCount;
       healthyWindows = missed < .035 ? healthyWindows + 1 : 0;
@@ -854,6 +904,8 @@ function frame(now) {
       if (missed > .23 && now - lastChange > 2800) {
         quality.budget = Math.min(2, quality.budget + 1);
         next = Math.max(Math.min(cap, quality.low ? .8 : 1), renderScale * .88);
+        // already at the floor and still late on a fast display: settle for every second refresh instead
+        if (Math.abs(next - renderScale) <= .035 && !halfRate && refresh < 1 / 85 && ++starved >= 2) { halfRate = true; starved = 0; next = Math.min(cap, renderScale + .25); quality.budget = Math.max(0, quality.budget - 1); }
       } else if (healthyWindows >= 4 && now - lastChange > 8000) {
         quality.budget = Math.max(0, quality.budget - 1);
         next = Math.min(cap, renderScale + .125);
@@ -865,10 +917,8 @@ function frame(now) {
       sampleStart = now; sampleCount = lateFrames = 0;
     }
   }
-  if (!document.hidden) {
-    advanceSimulation(dt);
-    drawFrame();
-  } else accumulator = 0;
+  if (!document.hidden) drawFrame(dt, advanceSimulation(dt));
+  else accumulator = 0;
   if (!Q.has('capture')) requestAnimationFrame(frame);
 }
 
@@ -881,7 +931,7 @@ function begin() {
   if (!Q.has('capture') && !Q.has('autostart')) hud.toast('W/S drive · F get out · C camera · M map · Tab controls', 4);
 }
 startEl.addEventListener('click', begin);
-addEventListener('keydown', (e) => { if (!started && (e.code === 'Enter' || e.code === 'Space')) begin(); });
+addEventListener('keydown', (e) => { if (!started && (e.code === 'Enter' || e.code === 'Space')) { begin(); keys.clear(); once.clear(); } });
 if (Q.has('autostart') || Q.has('capture')) begin();
 
 if (Q.get('cam')) camS.mode = Math.max(0, MODES.findIndex((m) => m.toLowerCase().startsWith(Q.get('cam'))));
@@ -892,7 +942,9 @@ if (Q.has('capture')) {
   window.__press = (c) => once.add(c);
   window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, weather, camS, camera, renderer, crowd, life, police, get hp() { return hp; }, set hp(v) { hp = v; }, interactions, get jack() { return interactions.active; }, get parked() { return parked; }, fullmap,
     // rx-light: headless camera checks (move the camera, refresh the shadow box, render with post)
-    city, ENV, sun, post, sound, draw() { renderer.shadowMap.needsUpdate = true; drawFrame(); } };
+    city, ENV, sun, post, sound, draw() { renderer.shadowMap.needsUpdate = true; drawFrame(); },
+    // one display frame of `seconds` through the real play path (blended poses, camera per frame)
+    frame(seconds) { cameraInStep = false; drawFrame(seconds, advanceSimulation(seconds)); cameraInStep = true; } };
 } else {
   // Resolve and upload the first visible frame while the loading screen is still up.
   updateCamera(.016);

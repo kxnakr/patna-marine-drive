@@ -31,7 +31,7 @@ export function parse(json, fetchedAt) {
   };
   const d = json.daily;
   if (d?.time?.length) {
-    reading.sunrise = d.sunrise.map(t => t * 1000); reading.sunset = d.sunset.map(t => t * 1000);
+    reading.sunrise = d.sunrise?.map(t => t * 1000) ?? null; reading.sunset = d.sunset?.map(t => t * 1000) ?? null;
   }
   const h = json.hourly;
   if (h?.time?.length) {

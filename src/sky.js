@@ -51,6 +51,8 @@ export async function makeSky() {
   for (const map of maps) {
     map.colorSpace = THREE.SRGBColorSpace;
     map.wrapS = THREE.RepeatWrapping;
+    // the azimuth lookup jumps at due south; with mipmaps that column samples the smallest mip and shows as a seam
+    map.generateMipmaps = false; map.minFilter = THREE.LinearFilter;
   }
   const uniforms = {
     uDay: { value: 1 }, uGold: { value: 1 }, uStorm: { value: 0 }, uFlash: { value: 0 },

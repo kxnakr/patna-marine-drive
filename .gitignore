@@ -3,3 +3,4 @@ node_modules/
 .claude/
 tools/osm/cache/
 __pycache__/
+.captures/
