@@ -73,3 +73,8 @@ The original Golghar model uses the profile and height described by [Bihar Touri
 
 ## Patna mohalla (city side)
 The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin) and the grill texture are procedural, drawn in code (`src/city-atlas.js`, `src/city-houses.js`). The ground blends the CC0 Poly Haven mud textures listed above (`src/city-ground.js`).
+
+## River water and boats (rx-water)
+- `assets/tex/boat/weathered_brown_planks_*` (diffuse, normal GL, roughness, 1k): "Weathered Brown Planks" from Poly Haven (polyhaven.com), CC0. Used for the country boat (naav) hulls.
+- `assets/tex/water/ganga_ripples_nor.jpg` is an original tileable wind-ripple normal map made for this project with `tools/water-normal.py` (inverse FFT of a directional wave spectrum).
+- The water hyacinth, flotsam and boatmen are built in code.

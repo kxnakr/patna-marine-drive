@@ -3,7 +3,7 @@ import * as C from './config.js';
 import * as TX from './tex.js';
 import { box, cyl, taper, paint, merge, groundQuad, strip, decal, rng, tintPatch } from './geo.js';
 import { A, VARIANTS, pbrTop, tyreMat } from './assets.js';
-import { addBridgeHardware, addGandhiMaidan, addGolghar, GOLGHAR, addKans, addPMCHRamp, insideMaidan, installThelas, countryBoat, tetherNaav } from './patna.js';
+import { addBridgeHardware, addGandhiMaidan, addGolghar, GOLGHAR, addKans, addPMCHRamp, insideMaidan, installThelas, countryBoat, tetherNaav, naavMaterial, NAAV_DRAFT } from './patna.js';
 import { buildBridges, bridgeDeck, obbTop, underBridge } from './bridges.js';
 import { addRouteSigns, detailRotaries } from './signage.js';
 import { foliageWind, roadPatina, filterRoadDecals, riverfrontFurniture } from './scene-detail.js';
@@ -819,7 +819,7 @@ export function buildWorld(scene, quality, sky) {
   // ---------- boats on the Ganga ----------
   {
     const boat = countryBoat();
-    const moving = 14, nb = moving + C.GHATS.length * 3, bm = new THREE.InstancedMesh(boat, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }), nb);
+    const moving = 14, nb = moving + C.GHATS.length * 3, bm = new THREE.InstancedMesh(boat, naavMaterial(), nb);   // [rx-water] PBR plank naav
     const boats = [];
     for (let i = 0; i < moving; i++) boats.push({ x: C.WATER_X + 62 + R() * 360, z: (R() - 0.5) * 2700, v: (i % 3 === 0 ? -1 : 1) * (1.3 + R() * 2.2), ph: R() * 6 });
     const wakeTexture = TX.wakeTexture();
@@ -838,7 +838,7 @@ export function buildWorld(scene, quality, sky) {
     onTick((t, dt) => {
       boats.forEach((b, i) => {
         b.z += b.v * dt; if (b.z > 1500) b.z = -1500; if (b.z < -1500) b.z = 1500;
-        o.position.set(b.x, C.WATER_Y + 0.15 + (b.beached ? 0.1 : Math.sin(t * 1.3 + b.ph) * 0.08), b.z);
+        o.position.set(b.x, C.WATER_Y - NAAV_DRAFT + (b.beached ? 0.1 : Math.sin(t * 1.3 + b.ph) * 0.05), b.z);   // [rx-water] at its draft
         o.rotation.set(Math.sin(t * 0.9 + b.ph) * 0.03, b.v > 0 ? 0 : Math.PI, Math.sin(t * 1.1 + b.ph) * 0.04);
         o.updateMatrix(); bm.setMatrixAt(i, o.matrix);
         if (i < moving) {

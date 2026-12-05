@@ -7,7 +7,9 @@
 import * as THREE from 'three';
 import { A, pbrTop } from '../assets.js';
 import * as TX from '../tex.js';
-import { countryBoat } from '../patna.js';
+import { countryBoat, naavMaterial, naavBoatman, NAAV_DRAFT } from '../patna.js';   // [rx-water]
+import { buildRiverLife } from './river-life.js';   // [rx-water]
+import { tintPatch } from '../geo.js';   // [rx-water]
 import { box, cyl, paint, merge, rng } from '../geo.js';
 import { Tiles } from './batch.js';
 import { GROUND, WATER_Y, CW_OUT, PARAPET } from './data.js';
@@ -543,28 +545,53 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
       }
     }
   }
-  const boatMesh = new THREE.InstancedMesh(countryBoat(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide }), Math.max(1, boats.length));
-  boatMesh.count = boats.length; boatMesh.frustumCulled = false; boatMesh.castShadow = true; boatMesh.name = 'country boats';
+  // [rx-water] PBR plank boats floating at their draft, boatmen poling the moving ones (and sitting in
+  // some pulled-up ones), soft V wakes behind the moving boats, hyacinth and flotsam drifting on the current
+  const boatMesh = new THREE.InstancedMesh(countryBoat(), naavMaterial(), Math.max(1, boats.length));
+  boatMesh.count = boats.length; boatMesh.frustumCulled = false; boatMesh.castShadow = true; boatMesh.receiveShadow = true; boatMesh.name = 'country boats';
   scene.add(boatMesh);
+  const moving = boats.filter((b) => !b.beached), sitters = boats.filter((b) => b.beached && R() < 0.4);
+  const crewMat = tintPatch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), 'naav-crew');
+  const crew = [[naavBoatman(true), moving], [naavBoatman(false), sitters]].map(([geo, list], k) => {
+    const m = new THREE.InstancedMesh(geo, crewMat, Math.max(1, list.length));
+    m.count = list.length; m.frustumCulled = false; m.castShadow = true; m.name = k ? 'boatmen (sitting)' : 'boatmen (poling)';
+    const shirts = [0xe9e4d6, 0x8e9aa6, 0x6d4f3a, 0xc9b27a, 0x7c8c6a, 0xb8b0a2, 0x9b5a3c];
+    list.forEach((b, i) => { b.crew = [m, i]; m.setColorAt(i, new THREE.Color(shirts[Math.floor(R() * shirts.length)])); });
+    scene.add(m); return m;
+  });
+  const wake = new THREE.InstancedMesh(new THREE.PlaneGeometry(5.5, 18).rotateX(-Math.PI / 2).translate(0, 0, -9),
+    new THREE.MeshBasicMaterial({ map: TX.wakeTexture(), color: 0xb4ab98, opacity: 0.32, transparent: true, depthWrite: false }), Math.max(1, moving.length));
+  wake.count = moving.length; wake.frustumCulled = false; wake.renderOrder = 1; wake.name = 'country boat wakes';
+  scene.add(wake);
+  const life = buildRiverLife(scene, { model: M, waterY: WATER_Y, quality });
   const bo = new THREE.Object3D();
   const placeBoats = (t, dt) => {
+    let wi = 0;
     boats.forEach((b, i) => {
       if (!b.beached && dt) {
         const nx = b.x + b.dx * b.v * dt, nz = b.z + b.dz * b.v * dt;
         if (!wet(nx + b.dx * 6, nz + b.dz * 6) || Math.hypot(nx - b.ox, nz - b.oz) > 700) { b.dx = -b.dx; b.dz = -b.dz; }
         else { b.x = nx; b.z = nz; }
       }
-      const gy = groundY(b.x, b.z);
-      const y = b.beached ? Math.max(WATER_Y + 0.1, gy + 0.2) : WATER_Y + 0.12 + Math.sin(t * 1.3 + b.ph) * 0.06;
+      const gy = groundY(b.x, b.z), afloat = gy < WATER_Y - NAAV_DRAFT - 0.05;
+      // afloat: keel NAAV_DRAFT under the surface, bobbing; pulled up: resting on the sand, a little nose-up
+      const y = afloat ? WATER_Y - NAAV_DRAFT + Math.sin(t * 1.3 + b.ph) * (b.beached ? 0.02 : 0.045) : Math.max(WATER_Y - NAAV_DRAFT, gy - 0.04);
       bo.position.set(b.x, y, b.z);
-      bo.rotation.set(b.beached ? -0.05 : Math.sin(t * 0.9 + b.ph) * 0.03, b.beached ? b.yaw : Math.atan2(b.dx, b.dz), b.beached ? 0.04 : Math.sin(t * 1.1 + b.ph) * 0.04);
+      const roll = afloat ? Math.sin(t * 1.1 + b.ph) * (b.beached ? 0.015 : 0.035) : 0.03;
+      bo.rotation.set(afloat ? Math.sin(t * 0.9 + b.ph) * 0.02 : -0.04, b.beached ? b.yaw : Math.atan2(b.dx, b.dz), roll);
       bo.updateMatrix(); boatMesh.setMatrixAt(i, bo.matrix);
+      if (b.crew) b.crew[0].setMatrixAt(b.crew[1], bo.matrix);
+      if (!b.beached) {
+        bo.position.y = WATER_Y + 0.02; bo.rotation.set(0, Math.atan2(b.dx, b.dz), 0); bo.scale.setScalar(0.6 + b.v * 0.18);
+        bo.updateMatrix(); wake.setMatrixAt(wi++, bo.matrix); bo.scale.setScalar(1);
+      }
     });
-    boatMesh.instanceMatrix.needsUpdate = true;
+    boatMesh.instanceMatrix.needsUpdate = true; wake.instanceMatrix.needsUpdate = true;
+    crew.forEach((m) => { m.instanceMatrix.needsUpdate = true; });
   };
   placeBoats(0, 0);
   let lastT = 0;
-  const update = (t) => { const dt = Math.min(0.1, Math.max(0, t - lastT)); lastT = t; placeBoats(t, dt); };
+  const update = (t) => { const dt = Math.min(0.1, Math.max(0, t - lastT)); lastT = t; placeBoats(t, dt); life.update(t); };
 
   // minimap: the river region in its real dry-season colours (sand, fields, the wet channel)
   const paintMinimap = (g2, L) => {

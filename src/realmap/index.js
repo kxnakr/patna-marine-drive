@@ -106,7 +106,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const keepTile = (x, z) => { const q = index.query(x, z, 3200); return !!q; };
   const groundMeshes = terrain.meshes(groundMat, 1000, keepTile, river.skipCell);
   for (const m of groundMeshes) { add(m); stream.add(m, 3200); }
-  const water = buildWater(osm.land, A.tex.roadside.waterNormal, opts.sky);
+  const water = buildWater(osm.land, A.tex.roadside.waterNormal, opts.sky, river.model);   // [rx-water] depth from the river grid
   add(water.mesh);
   W.water = water.mesh.material;
 
