@@ -257,7 +257,7 @@ export function buildPromenade(scene, W, quality = {}) {
   }
   const stream = new Streamer();
   const meshes = T.meshes({ deck: deckMat, stone: stoneMat, rail: railMat, post: postMat }, { shadow: { post: true, stone: true } });
-  for (const m of meshes) { scene.add(m); stream.add(m, m.material === railMat || m.material === postMat ? 900 : 1600); }
+  for (const m of meshes) { scene.add(m); stream.add(m, m.material === railMat || m.material === postMat ? 900 : 1600, true); }
   const up0 = W.updateScenery;
   W.updateScenery = (camera, dt) => { up0(camera, dt); stream.update(camera.position); };
   stream.update(new THREE.Vector3(eb.x[0], 0, eb.z[0]), true);

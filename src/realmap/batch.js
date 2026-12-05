@@ -61,10 +61,14 @@ export class Tiles {
 
 // Distance streaming: show meshes whose bounding sphere is within `range` of the camera (frustum culling
 // is left to three.js). Cheap enough to run every few frames.
+// add(mesh, range, true) also dissolves the mesh's material over the last 200 m before `range` (the
+// TILE_FADE define, read by the fog chunk in sky.js), so the tile is already invisible when it is switched.
+// Only for materials that belong to streamed tiles of one range.
 export class Streamer {
   constructor() { this.items = []; this.last = new THREE.Vector3(1e9, 0, 1e9); }
-  add(mesh, range) {
-    const geometry = mesh.geometry;
+  add(mesh, range, dissolve = false) {
+    const geometry = mesh.geometry, material = mesh.material;
+    if (dissolve && material.defines?.TILE_FADE === undefined) { material.defines = { ...material.defines, TILE_FADE: range.toFixed(1) }; material.needsUpdate = true; }
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
     const { center: c, radius: r } = geometry.boundingSphere;
     this.items.push({ mesh, range, c, r });
@@ -74,7 +78,9 @@ export class Streamer {
     this.last.copy(cam);
     for (const it of this.items) {
       const dx = it.c.x - cam.x, dz = it.c.z - cam.z, R = it.range + it.r;
-      it.mesh.visible = dx * dx + dz * dz < R * R;
+      // a little slack on the way out, so a tile on the boundary does not flip with every small move
+      const far = it.mesh.visible ? R + 25 : R;
+      it.mesh.visible = dx * dx + dz * dz < far * far;
     }
   }
 }

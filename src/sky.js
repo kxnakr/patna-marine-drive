@@ -30,7 +30,14 @@ export function installAtmosphericDepth() {
     fogAltitude=cameraPosition.y+dot(mvPosition.xyz,viewMatrix[1].xyz);
   `);
   chunks.fog_fragment = chunks.fog_fragment.replace('#ifdef USE_FOG', `#ifdef USE_FOG
-    float vFogDepth=length(fogViewPosition);`).replace(
+    float vFogDepth=length(fogViewPosition);
+    #ifdef TILE_FADE
+      // streamed tiles (Streamer in realmap/batch.js) thin out through a screen-door pattern before they are switched off
+      if (vFogDepth > TILE_FADE - 220.) {
+        float tileKeep = 1. - smoothstep(TILE_FADE - 220., TILE_FADE - 10., vFogDepth);
+        if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) >= tileKeep) discard;
+      }
+    #endif`).replace(
     'float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );',
     `float lowAir=exp(-max(0.,(fogAltitude+cameraPosition.y)*.5+6.)*.008);
      float opticalDepth=fogDensity*vFogDepth*mix(.39,1.06,lowAir);

@@ -174,7 +174,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const shopMat = new THREE.MeshStandardMaterial({ map: shopTex.map, roughness: 0.8, emissive: 0xffffff, emissiveMap: shopTex.emissive, emissiveIntensity: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   onNight((n) => { shopMat.emissiveIntensity = n * 1.1; }); waveMaterial(shopMat);
   const cityMeshes = [...cityT.meshes({ bld: bldMat, street: streetMat, shop: shopMat }, { shadow: { bld: true } }), ...ghatT.meshes({ ghat: ghatMat })];
-  for (const m of cityMeshes) { add(m); stream.add(m, m.material === streetMat ? 1400 : 2400); }
+  for (const m of cityMeshes) { add(m); stream.add(m, m.material === streetMat ? 1400 : 2400, m.material === streetMat); }
   const tankMesh = add(buildTanks(tanks));
   const signMeshes = buildSignMeshes(signs);
   for (const m of signMeshes) { add(m); onNight((n) => { m.material.emissiveIntensity = n * 0.55; }); }
