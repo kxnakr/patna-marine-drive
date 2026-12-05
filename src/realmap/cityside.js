@@ -385,7 +385,7 @@ function gandhiMaidan(scene, W, land, terrain) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(rn, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(ru, 2)); g.setIndex(ri);
   scene.add(new THREE.Mesh(g, railMat));
   if (gateAt) {   // name board at a gate
-    const t = signTexture(['गांधी मैदान', 'GANDHI MAIDAN'], { w: 512, h: 160, bg: '#31574b', font: 'bold 52px "Kohinoor Devanagari", Arial, sans-serif' });
+    const t = signTexture(['गांधी मैदान', 'GANDHI MAIDAN'], { hwy: true, w: 512, h: 160, bg: '#31574b', font: 'bold 52px "Kohinoor Devanagari", Arial, sans-serif' });
     const sg = new THREE.PlaneGeometry(5, 1.55); sg.rotateY(gateAt.yaw + Math.PI / 2); sg.translate(gateAt.x, terrain.at(gateAt.x, gateAt.z) + 3.2, gateAt.z);
     scene.add(new THREE.Mesh(sg, new THREE.MeshStandardMaterial({ map: t, roughness: 0.75, side: THREE.DoubleSide })));
     const gp = [];

@@ -73,3 +73,8 @@ The original Golghar model uses the profile and height described by [Bihar Touri
 
 ## Patna mohalla (city side)
 The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin) and the grill texture are procedural, drawn in code (`src/city-atlas.js`, `src/city-houses.js`). The ground blends the CC0 Poly Haven mud textures listed above (`src/city-ground.js`).
+
+## Road realism kit (rx-road)
+- Poly Haven (CC0), in `assets/tex/road/` (2k, recompressed; rough maps 1k): asphalt_pit_lane (asphalt aggregate), aerial_asphalt_01 (macro wear, cracks and patches), concrete_wall_008 (barriers, kerbs, viaduct concrete, sign pedestals), dry_ground_01 (median earth). The asphalt shader also reuses coast_sand_01 and the median shader reuses grass_ground.
+- Fonts (SIL Open Font License 1.1, licence texts in `assets/fonts/`): Noto Sans Devanagari (Noto Project Authors) and Overpass (Delve Withrington, Dave Bailey, Thomas Jockin), used for the highway signs.
+- Lane markings, cracks, patches, sand drifts, kerb paint, road studs, sign faces, weathering and sign steel are procedural (src/realmap/road-look.js, src/realmap/highway-signs.js).

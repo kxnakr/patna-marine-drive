@@ -33,7 +33,7 @@ export function addGandhiMaidan(scene, world) {
     if (Math.abs(dz) > 4) walls.push(paint(box(0.65, 1.56, 0.59, x + w / 2, ground + 0.78, z + dz), 0xb3a28c));
   }
   addMesh(scene, merge(walls), masonry);
-  const title = signTexture(['गांधी मैदान', 'GANDHI MAIDAN'], { w: 512, h: 160, bg: '#31574b', font: 'bold 52px "Kohinoor Devanagari", Arial, sans-serif' });
+  const title = signTexture(['गांधी मैदान', 'GANDHI MAIDAN'], { hwy: true, w: 512, h: 160, bg: '#31574b', font: 'bold 52px "Kohinoor Devanagari", Arial, sans-serif' });
   const sign = new THREE.PlaneGeometry(5, 1.55).rotateY(Math.PI / 2).translate(x + w / 2 + 0.26, ground + 2, z - 7);
   addMesh(scene, sign, new THREE.MeshStandardMaterial({ map: title, roughness: 0.75 }));
 

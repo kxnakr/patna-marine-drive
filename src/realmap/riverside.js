@@ -422,7 +422,7 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
   // ---------- sand blown onto the road at Digha ----------
   {
     const pos = [], col = [], idx = [];
-    for (let i = 0; i + 1 < eb.n && eb.s[i] < 3150; i++) {
+    for (let i = 0; i + 1 < eb.n && eb.s[i] < 3150 && false; i++) {   // [rx-road] the Digha drifts are drawn by the road shader now (road-look.js)
       if (eb.b[i] === 1) continue;
       const s = eb.s[i];
       // wind-blown drifts banked against the parapet, now and then fanning out over the slow lane

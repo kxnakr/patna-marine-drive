@@ -405,6 +405,17 @@ function loadTextures(anisotropy) {
   A.tex.grass = pbrSet('grass_ground', anisotropy);
   A.tex.wall = pbrSet('concrete_wall_001', anisotropy);
   A.tex.roadside = { waterNormal: waterNormal() };
+  // [rx-road] photo-real road kit (Poly Haven CC0, assets/tex/road/): asphalt, macro wear, barrier concrete, median earth
+  {
+    const one = (f, srgb) => { const t = tl.load(ROOT + 'assets/tex/road/' + f + '.jpg'); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = anisotropy; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
+    A.tex.rx = {
+      asphalt: pbrSet('road/asphalt_pit_lane', anisotropy),
+      macro: { map: one('aerial_asphalt_01_diff', true), nor: one('aerial_asphalt_01_nor') },
+      concrete: pbrSet('road/concrete_wall_008', anisotropy),
+      soil: pbrSet('road/dry_ground_01', anisotropy),
+    };
+  }
+  // [/rx-road]
   return Promise.all(['roadTexture', 'asphaltTexture', 'groundTexture', 'grassTexture', 'stoneTexture', 'map', 'emissive'].map(async name => {
     const texture = await tl.loadAsync(ROOT + 'assets/tex/roadside/' + name + '.png');
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
@@ -589,9 +600,19 @@ export async function loadAll(renderer, quality = { high: true }) {
   const shadows = loader.loadAsync(ROOT + 'assets/models/traffic-shadows.glb').then(({ scene }) => {
     A.shadows = new Map(scene.children.map(mesh => [mesh.name.slice(7), mesh.geometry]));
   });
-  await Promise.all([roadside, loadVehicles(), loadTrees(), loadStreetKit(people), shadows]);
+  await Promise.all([roadside, loadVehicles(), loadTrees(), loadStreetKit(people), shadows, loadRoadFonts()]);   // [rx-road] fonts
   progress('BUILDING GANGA PATH…');
   return A;
+}
+
+// [rx-road] highway sign typefaces (OFL): Noto Sans Devanagari and Overpass (a Highway Gothic revival)
+async function loadRoadFonts() {
+  if (typeof FontFace === 'undefined' || typeof document === 'undefined') return;
+  const faces = [['RXDeva', 'NotoSansDevanagari.ttf'], ['RXHwy', 'Overpass.ttf']];
+  await Promise.all(faces.map(async ([family, file]) => {
+    try { const f = new FontFace(family, `url(${ROOT}assets/fonts/${file})`, { weight: '100 900' }); await f.load(); document.fonts.add(f); }
+    catch (e) { console.warn('font', file, e.message); }
+  }));
 }
 
 // ---------- helpers ----------

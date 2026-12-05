@@ -13,6 +13,8 @@ import * as TX from '../tex.js';
 import { Tiles } from './batch.js';
 import { GROUND, WATER_Y, CW_IN, CW_OUT, PARAPET } from './data.js';
 import { OpenLane, loopNearest, loopPoints, polyPoints } from './lanes.js';
+import * as RX from './road-look.js';   // [rx-road]
+import { buildHighwaySigns } from './highway-signs.js';   // [rx-road]
 
 export const JP_H = 16.5;     // J.P. Setu road deck (the rail deck inside the truss clears the Ganga Path by 6 m)
 export const GS_H = 9.5;      // Gandhi Setu deck over the Ganga Path and the river
@@ -280,7 +282,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   for (const d of decks) d.hw = d.hwV - BAR - 0.05;   // drivable half width (inside the barriers)
 
   // ---------------------------------------------------------------- materials
-  const deckMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.asphalt, 4.4, { asphalt: true, nor: 0.31, rough: 0.88 });
+  const deckMat = RX.asphaltLook({ mode: 'deck', low: quality.low });   // [rx-road] markings drawn in the shader from uv + vertex colour
   const steelMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.45 }), A.tex.concrete, 4, { k: 0.18, wall: true });
   const cAsph = new THREE.Color(0x1d1d1e), cWhite = new THREE.Color(0xd8d6cf), cYel = new THREE.Color(0xd9b545);
   const cBar = new THREE.Color(0xc9c4b8), cSlab = new THREE.Color(0xb4afa4), cGird = new THREE.Color(0xa9a397), cPier = new THREE.Color(0xa29c90), cDark = new THREE.Color(0x8a857b), cFoot = new THREE.Color(0x837d70);
@@ -324,18 +326,16 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       const a = F[i], b = F[i + 1], mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, sm = (a.s + b.s) / 2;
       const D = T.get(mx, mz, 'deck'), C = T.get(mx, mz, 'conc');
       const e = hw - BAR;
-      D.quad(at(a, -e, 0.03), at(a, e, 0.03), at(b, e, 0.03), at(b, -e, 0.03), UP, null, cAsph);
-      // markings: edge lines, centre line (double yellow on two-way decks, dashes between same-way lanes)
-      for (const sg of [-1, 1]) D.quad(at(a, sg * (e - 0.35), 0.05), at(a, sg * (e - 0.2), 0.05), at(b, sg * (e - 0.2), 0.05), at(b, sg * (e - 0.35), 0.05), UP, null, cWhite);
-      if (two) for (const o of [-0.18, 0.08]) D.quad(at(a, o, 0.05), at(a, o + 0.1, 0.05), at(b, o + 0.1, 0.05), at(b, o, 0.05), UP, null, cYel);
-      else if (lanesN >= 2 && (Math.floor(sm / 4.5) % 3 === 0)) for (let k = 1; k < lanesN; k++) { const o = -e + (2 * e) * k / lanesN; D.quad(at(a, o - 0.07, 0.05), at(a, o + 0.07, 0.05), at(b, o + 0.07, 0.05), at(b, o - 0.07, 0.05), UP, null, cWhite); }
+      // [rx-road] uv = (lateral m, s m), colour = (half width / 16, two-way, lanes / 8): edge lines, the double yellow
+      // centre line and lane dashes are drawn (worn) by asphaltLook instead of as separate quads
+      D.quad(at(a, -e, 0.03), at(a, e, 0.03), at(b, e, 0.03), at(b, -e, 0.03), UP, [[-e, a.s], [e, a.s], [e, b.s], [-e, b.s]], new THREE.Color(e / 16, two ? 1 : 0, lanesN / 8));
       // New Jersey barriers
       for (const sg of [-1, 1]) {
         if (barGap(d, sm, sg)) { C.quad(at(a, sg * hw, 0), at(b, sg * hw, 0), at(b, sg * hw, -0.62), at(a, sg * hw, -0.62), latN(a, sg), null, cSlab); continue; }
         const pr = [[hw - 0.42, 0], [hw - 0.2, 0.32], [hw - 0.15, 1.0], [hw, 1.0], [hw, -0.62]];
         for (let k = 0; k + 1 < pr.length; k++) {
           const [u0, v0] = pr[k], [u1, v1] = pr[k + 1], nu = -(v1 - v0), nv = u1 - u0;
-          C.quad(at(a, sg * u0, v0), at(b, sg * u0, v0), at(b, sg * u1, v1), at(a, sg * u1, v1), [a.lx * nu * sg, nv, a.lz * nu * sg], null, k === 3 ? cDark : cBar);
+          C.quad(at(a, sg * u0, v0), at(b, sg * u0, v0), at(b, sg * u1, v1), at(a, sg * u1, v1), [a.lx * nu * sg, nv, a.lz * nu * sg], k < 2 ? [[1, v0], [1, v0], [1, v1], [1, v1]] : null, k === 3 ? cDark : cBar);   // [rx-road] uv: grimy base
         }
       }
       // slab underside
@@ -558,22 +558,28 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     const gpPoint = (c, s, u) => { const i = clamp(Math.round(s / (c.len / (c.n - 1))), 0, c.n - 1); return { x: c.x[i] + c.nx[i] * u, z: c.z[i] + c.nz[i] * u, tx: c.tx[i], tz: c.tz[i], i }; };
     const post = (lines, q, sg = 1, bg = '#0d5a2a', w = 4.2, h = 1.6, y = 1.0) =>   // on top of the parapet
       signs.push({ lines, x: q.x, y, z: q.z, yaw: Math.atan2(-q.tx, -q.tz), w, h, bg, post: true });
+    // [rx-road] junction direction signs on a cantilever gantry over the slow lanes, post beyond the parapet
+    const gantry = (lines, c, s, bg = '#0d5a2a') => {
+      const i = clamp(Math.round(s / (c.len / (c.n - 1))), 0, c.n - 1), ub = 2.9, onDeck = c.b[i] === 1, up = onDeck ? PARAPET - 0.05 : PARAPET + 0.9;
+      const yaw = Math.atan2(-c.tx[i], -c.tz[i]);
+      signs.push({ lines, x: c.x[i] + c.nx[i] * ub, y: 0, z: c.z[i] + c.nz[i] * ub, yaw, w: 5.6, h: 2.5, bg, kind: 'cantilever', onDeck, reach: (up - ub) * (c.nx[i] * Math.cos(yaw) - c.nz[i] * Math.sin(yaw)) });
+    };
     const sAt = (c, x, z) => { const r = index.query(x, z, 80, cws.indexOf(c), lq); return r ? c.s[r.i] : null; };
     const wb = cws[1];
     if (jp) {
       const s = sAt(wb, jp.p[0][0], jp.p[0][1]);
-      if (s !== null) post(['जेपी सेतु · सोनपुर ←', 'J.P. SETU · SONPUR ←'], gpPoint(wb, s - 320, PARAPET - 0.2));
+      if (s !== null) gantry(['जेपी सेतु · सोनपुर ←', 'J.P. SETU · SONPUR ←'], wb, s - 320);   // [rx-road]
       const q = pointAt(jp, 24); signs.push({ lines: ['जेपी सेतु', 'J.P. SETU · DIGHA – SONPUR'], x: q.x + q.tz * (jp.hwV - 0.8), y: q.y, z: q.z - q.tx * (jp.hwV - 0.8), yaw: Math.atan2(-q.tx, -q.tz), w: 3.6, h: 1.5, bg: '#0d5a2a', post: true });
     }
     const on = ramps.find((r) => r.tag === 'gsOn');
     if (on) {
       const s = sAt(eb, on.p[0][0], on.p[0][1]);
-      if (s !== null) post(['गांधी सेतु · हाजीपुर ↖', 'GANDHI SETU · HAJIPUR ↖'], gpPoint(eb, s - 380, PARAPET - 0.2));
+      if (s !== null) gantry(['गांधी सेतु · हाजीपुर ↖', 'GANDHI SETU · HAJIPUR ↖'], eb, s - 380);   // [rx-road]
       const q = pointAt(on, 30); signs.push({ lines: ['गांधी सेतु · हाजीपुर', 'GANDHI SETU · HAJIPUR ↑'], x: q.x + q.tz * (on.hwV - 0.8), y: q.y, z: q.z - q.tx * (on.hwV - 0.8), yaw: Math.atan2(-q.tx, -q.tz), w: 3.6, h: 1.5, bg: '#0d5a2a', post: true });
     }
     for (const d of gsList) if (d.truss) { const q = pointAt(d, d.truss[0] + 10.6); signs.push({ lines: ['महात्मा गांधी सेतु', 'MAHATMA GANDHI SETU'], x: q.x, y: q.y + 4.6, z: q.z, yaw: Math.atan2(-q.tx, -q.tz), w: 4.2, h: 1.6, bg: '#0d5a2a' }); }
     const atal = (osm.road.links || []).find((l) => l.id === 748845458);
-    if (atal) { const s = sAt(wb, atal.p[0], atal.p[1]); if (s !== null) post(['अटल पथ · एम्स ←', 'ATAL PATH · AIIMS ←'], gpPoint(wb, s - 300, PARAPET - 0.2), 1, '#0b4f9c'); }
+    if (atal) { const s = sAt(wb, atal.p[0], atal.p[1]); if (s !== null) gantry(['अटल पथ · एम्स ←', 'ATAL PATH · AIIMS ←'], wb, s - 300, '#0b4f9c'); }   // [rx-road]
     // distance boards along both carriageways
     const named = [['Digha', 'दीघा'], ['Gandhi Maidan', 'गांधी मैदान'], ['Patna Medical College and Hospital', 'पी.एम.सी.एच.', 'PMCH'], ['Gaighat', 'गायघाट']];
     const pts = named.map(([n, hi, short]) => {
@@ -606,22 +612,8 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     mp.castShadow = true;
     meshes.push(mp, mh);
   }
-  // signs: one material per board (a handful), steel posts merged
-  if (signs.length) {
-    const postT = new Tiles(100000);
-    for (const sg of signs) {
-      const t = TX.signTexture(sg.lines, { w: 1024, h: 384, bg: sg.bg, fg: '#ffffff', border: '#ffffff', font: (j) => (j === 0 ? 'bold 92px "Kohinoor Devanagari", "Noto Sans Devanagari", Arial' : 'bold 70px Arial') });
-      const m = new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.6 });
-      onNight((n) => { m.emissiveIntensity = n * 0.5; });
-      const hgt = sg.post ? 2.6 : 0, g = new THREE.PlaneGeometry(sg.w, sg.h); g.rotateY(sg.yaw); g.translate(sg.x, sg.y + hgt + sg.h / 2 + 0.3, sg.z);
-      meshes.push(new THREE.Mesh(g, m));
-      const bx = -Math.sin(sg.yaw) * 0.05, bz = -Math.cos(sg.yaw) * 0.05, B = postT.get(0, 0, 'post');
-      const tx = Math.cos(sg.yaw), tz = -Math.sin(sg.yaw);
-      obox(B, sg.x + bx, sg.z + bz, tx, tz, sg.w / 2 + 0.05, 0.03, sg.y + hgt + 0.25, sg.y + hgt + sg.h + 0.35, new THREE.Color(0x6a6e72));
-      if (sg.post) for (const e of [-1, 1]) prism(B, sg.x + bx * 2 + tx * e * sg.w * 0.35, sg.z + bz * 2 + tz * e * sg.w * 0.35, 0.06, sg.y, sg.y + hgt + sg.h + 0.3, new THREE.Color(0x8a8f94), 6);
-    }
-    meshes.push(...postT.meshes({ post: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.4 }) }, { shadow: { post: true } }));
-  }
+  // [rx-road] NHAI-style boards: shared atlases, galvanised posts / gantries (src/realmap/highway-signs.js)
+  if (signs.length) meshes.push(...buildHighwaySigns(signs, { onNight }));
 
   if (trainGroup) meshes.push(trainGroup);
   for (const d of decks) { let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const [x, z] of d.p) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); } d.box = [x0, z0, x1, z1]; }
