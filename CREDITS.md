@@ -73,3 +73,13 @@ The original Golghar model uses the profile and height described by [Bihar Touri
 
 ## Patna mohalla (city side)
 The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin) and the grill texture are procedural, drawn in code (`src/city-atlas.js`, `src/city-houses.js`). The ground blends the CC0 Poly Haven mud textures listed above (`src/city-ground.js`).
+
+## House facades (Poly Haven, CC0)
+In `assets/tex/houses/` (1k diffuse, GL normal, ARM). They are packed into texture arrays at load (src/house-pbr.js) and applied in world space to the mohalla houses, the far LOD blocks and Golghar:
+- painted_plaster_wall by Amal Kumar
+- grey_plaster_02 by Rob Tuytel
+- red_bricks_04 by Rob Tuytel
+- concrete_wall_008 by Dario Barresi and Charlotte Baglioni
+- painted_metal_shutter by Dario Barresi, Rico Cilliers and Charlotte Baglioni
+
+The shop names on the facade signboards are made up.

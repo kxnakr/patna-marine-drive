@@ -7,7 +7,7 @@
 // Geometry is merged per z tile: one facade-atlas mesh, one plain detail mesh and one alpha grill mesh.
 import * as THREE from 'three';
 import * as C from './config.js';
-import { A, pbrTop } from './assets.js';
+import { facadePatch } from './house-pbr.js';
 import { rng } from './geo.js';
 import { buildAtlas, cellUV, CELL, grillTexture } from './city-atlas.js';
 import { insideMaidan, GOLGHAR } from './patna.js';
@@ -345,13 +345,8 @@ export class HouseKit {
 
   // ---------------------------------------------------------------- meshes
   finish(scene, W, { onNight, low = false, shadowNear = true } = {}) {
-    const atlas = buildAtlas();
-    const wallMat = pbrTop(new THREE.MeshStandardMaterial({ map: atlas.map, emissiveMap: atlas.emissive, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true, roughness: 0.93 }),
-      A.tex.wall, 3.2, { k: 0.32, wall: true, tint: 1.1 });
-    patchWalls(wallMat, this.ground);
-    onNight?.((n) => { wallMat.emissiveIntensity = n * 0.55; wallMat.userData.uRoomDay.value = 1 - n; });
-    const detailMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), A.tex.concrete, 2.6, { k: 0.5, nor: 0.25 });
-    const grillMat = new THREE.MeshStandardMaterial({ map: grillTexture(), alphaTest: 0.45, alphaToCoverage: true, side: THREE.DoubleSide, color: 0x2a2f2c, roughness: 0.55, metalness: 0.35 });
+    const { wallMat, detailMat, grillMat, night } = houseMaterials(this.ground, { low });
+    onNight?.(night);
     const meshes = [];
     for (const t of this.tiles.values()) {
       if (t.kind === 'walls' && !t.b.empty) {
@@ -373,22 +368,34 @@ export class HouseKit {
   }
 }
 
-// facade atlas: tint only the plaster (mask in alpha), world-space damp and grime, random lit windows
-// Interior mapping: where the atlas glass is clear (emissive alpha = room mask) a parallax room is ray-cast
-// behind the window: back wall, side walls, floor and ceiling at real depth, a curtain and a random tint per room.
+// One material set for every house tile (compact mohalla and the real map's streamed tiles):
+// walls = facade atlas (windows, doors, shops, signboards) over world-space PBR plaster / brick / concrete /
+// shutter scans with shader weathering (src/house-pbr.js); details = the same plaster on chhajjas, bands,
+// piers and parapet caps; grills = alpha-tested steel.
+export function houseMaterials(ground, { low = false } = {}) {
+  const atlas = buildAtlas({ low });
+  const wallMat = new THREE.MeshStandardMaterial({ map: atlas.map, emissiveMap: atlas.emissive, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true, roughness: 0.9 });
+  facadePatch(wallMat, 'wall', { ground, storey: FH, plinth: PLINTH, surf: atlas.surf, low });
+  patchWalls(wallMat, ground);
+  const detailMat = facadePatch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), 'detail', { ground, storey: FH, plinth: PLINTH, low });
+  const grillMat = new THREE.MeshStandardMaterial({ map: grillTexture(), alphaTest: 0.45, alphaToCoverage: true, side: THREE.DoubleSide, color: 0x1f2422, roughness: 0.5, metalness: 0.45 });
+  const night = (n) => { wallMat.emissiveIntensity = n * 0.55; wallMat.userData.uRoomDay.value = 1 - n; };
+  return { wallMat, detailMat, grillMat, night, atlas };
+}
+
+// Windows: where the atlas glass is clear (emissive alpha = room mask) a parallax room is ray-cast behind
+// the window: back wall, side walls, floor and ceiling at real depth, a curtain and a random tint per room.
+// Random windows are lit at night. (Surfaces and weathering: facadePatch in src/house-pbr.js.)
 export function patchWalls(mat, ground) {
   const prev = mat.onBeforeCompile;
   const uRoomDay = mat.userData.uRoomDay = { value: 1 };
   mat.onBeforeCompile = (sh, r) => {
     prev?.call(mat, sh, r);
-    sh.uniforms.uGround = { value: ground };
     sh.uniforms.uRoomDay = uRoomDay;
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform float uGround, uRoomDay;
+        uniform float uRoomDay;
         float cHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float cNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
-          return mix(mix(cHash(i), cHash(i + vec2(1, 0)), f.x), mix(cHash(i + vec2(0, 1)), cHash(i + vec2(1, 1)), f.x), f.y); }
         // ray-cast a 1 x 1 x D room (cell units) from p on the glass along d (z = into the wall)
         vec4 roomCast(vec2 p, vec3 d, float h) {
           const float D = 0.85;
@@ -411,23 +418,20 @@ export function patchWalls(mat, ground) {
             if (d.y > 0. && abs(q.z - .45) < .025 && abs(q.x - .5) < .3) c = vec3(1.4);   // tube light
           } else c = wallC * .8;
           float shade = mix(1., .55, q.z / D);
-          // curtain just behind the glass, drawn aside on one or both sides
+          // curtain just behind the glass (cotton print with folds), drawn aside on one or both sides
           float tc = .07 / max(d.z, 1e-4); vec2 cp = p + d.xy * tc;
           float cw = fract(h * 21.1), side = fract(h * 4.7);
           float cov = side < .4 ? step(cp.x, cw * .7) : side < .75 ? step(1. - cw * .7, cp.x) : step(cp.x, cw * .35) + step(1. - cw * .35, cp.x);
           if (cov > 0. && cp.y > .05 && cp.y < 1.) {
             vec3 cc = vec3(.62 + .3 * fract(h * 31.), .35 + .3 * fract(h * 17.), .25 + .35 * fract(h * 11.));
-            return vec4(cc * (.75 + .25 * sin(cp.x * 70.)), 1.);
+            float fold = .7 + .3 * sin(cp.x * 62. + sin(cp.y * 5.) * .8);
+            float print = step(.5, fract(cp.x * 18. + floor(cp.y * 9.) * .5)) * step(.5, fract(cp.y * 9.)) * .12;
+            return vec4(cc * fold * (1. - print), 1.);
           }
           return vec4(c * shade, shade);
         }
         vec3 roomCol = vec3(0.); float roomM = 0.;`)
-      .replace('#include <map_fragment>', `vec4 sampledDiffuseColor = texture2D(map, vMapUv);
-        float tintM = sampledDiffuseColor.a; diffuseColor.rgb *= sampledDiffuseColor.rgb;`)
       .replace('#include <color_fragment>', `
-        #ifdef USE_COLOR
-          diffuseColor.rgb *= mix(vec3(1.0), vColor, tintM);
-        #endif
         #ifdef USE_EMISSIVEMAP
         roomM = texture2D(emissiveMap, vEmissiveMapUv).a;
         if (roomM > 0.02 && abs(vWN.y) < 0.5) {
@@ -439,25 +443,18 @@ export function patchWalls(mat, ground) {
           float h = cHash(vec2(floor((along - f.x * 3.2) / 3.2 + .5) + nW.x * 17. + nW.z * 5., floor((vPW.y - f.y * 3.1) / 3.1 + .5)));
           vec4 rc = roomCast(f, d, h);
           float fres = pow(1. - clamp(-dot(V, nW), 0., 1.), 4.);
-          roomCol = mix(rc.rgb, vec3(.55, .62, .66), fres * .5);
+          // dusty glass: a faint grime film toward the frame, sky reflection at grazing angles
+          vec2 e = min(f, 1. - f);
+          roomCol = mix(rc.rgb, vec3(.55, .62, .66), fres * .5) * (.86 + .14 * cHash(floor(f * 40.))) * mix(.72, 1., smoothstep(0., .1, min(e.x, e.y)));
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.02), roomM * .9);
         }
-        #endif
-        if (abs(vWN.y) < 0.5) {
-          float hy = vPW.y - uGround, a = abs(vWN.x) > abs(vWN.z) ? vPW.z : vPW.x;
-          float damp = (1.0 - smoothstep(0.0, 0.7 + 0.8 * cNoise(vec2(a * 0.9, 1.7)), hy)) * 0.34;
-          float streak = smoothstep(0.5, 0.95, cNoise(vec2(a * 2.6, hy * 0.16 + floor(a * 0.4)))) * 0.2 * smoothstep(0.3, 2.5, hy);
-          float blotch = (cNoise(vec2(a * 0.3, hy * 0.3)) - 0.4) * 0.16;
-          float dust = smoothstep(4.0, 0.0, hy) * 0.08;
-          diffuseColor.rgb *= 1.0 - clamp(damp + streak + blotch + dust, -0.06, 0.5);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(.33))) * vec3(1.02, .98, .92), 0.12);
-        }`)
+        #endif`)
       .replace('#include <emissivemap_fragment>', `{
         vec4 emC = texture2D(emissiveMap, vEmissiveMapUv);
         float lit = step(0.6, cHash(floor(vPW.xz / 2.7) + floor(vPW.y / 3.1) * vec2(7.13, 3.71)));
         totalEmissiveRadiance *= emC.rgb * lit * mix(1., .4 + 1.4 * dot(roomCol, vec3(.33)), roomM);
         totalEmissiveRadiance += roomCol * roomM * .3 * uRoomDay; }`)
-      .replace('#include <metalnessmap_fragment>', `roughnessFactor = mix(roughnessFactor, .12, roomM * .85);
+      .replace('#include <metalnessmap_fragment>', `roughnessFactor = mix(roughnessFactor, .08, roomM * .9);
         #include <metalnessmap_fragment>`);
   };
   const key = mat.customProgramCacheKey();

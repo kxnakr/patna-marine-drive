@@ -8,10 +8,9 @@
 //    slab bands, corner piers, balconies, parapets, stair rooms, water tanks, rebar, clothes lines and a
 //    soft contact shadow on the ground.
 import * as THREE from 'three';
-import { A, pbrTop } from '../assets.js';
 import { rng } from '../geo.js';
-import { HouseKit, FH, PLINTH, patchWalls, paintFor } from '../city-houses.js';
-import { buildAtlas, CELL, cellUV, grillTexture } from '../city-atlas.js';
+import { HouseKit, FH, PLINTH, houseMaterials, paintFor } from '../city-houses.js';
+import { CELL, cellUV } from '../city-atlas.js';
 import { GROUND } from './data.js';
 
 export const TILE = 160;
@@ -328,14 +327,9 @@ export function realHouses(scene, { buildings, groundAt, streets, streetCls, onN
   const low = !!quality.low;
   const RANGE = low ? 230 : 330, DROP = RANGE + 160;
   // materials (one set for every tile)
-  const atlas = buildAtlas();
-  const wallMat = pbrTop(new THREE.MeshStandardMaterial({ map: atlas.map, emissiveMap: atlas.emissive, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true, roughness: 0.93 }),
-    A.tex.wall, 3.2, { k: 0.32, wall: true, tint: 1.1 });
-  patchWalls(wallMat, GROUND);
-  const detailMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), A.tex.concrete, 2.6, { k: 0.5, nor: 0.25 });
-  const grillMat = new THREE.MeshStandardMaterial({ map: grillTexture(), alphaTest: 0.45, alphaToCoverage: true, side: THREE.DoubleSide, color: 0x2a2f2c, roughness: 0.55, metalness: 0.35 });
+  const { wallMat, detailMat, grillMat, night } = houseMaterials(GROUND, { low });
   const aoMat = new THREE.MeshBasicMaterial({ color: 0x000000, vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
-  onNight((n) => { wallMat.emissiveIntensity = n * 0.55; wallMat.userData.uRoomDay.value = 1 - n; });
+  onNight(night);
 
   // bucket footprints into tiles; spatial grid for party-wall tests
   const tiles = new Map(), grid = new Map(), G = 24;
