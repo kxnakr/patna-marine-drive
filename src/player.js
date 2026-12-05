@@ -436,7 +436,11 @@ export class PlayerVehicle {
       this.vz = (this.vz - nz * vn * bounce) * 0.96;
       if (-vn > this.impact) { this.impact = -vn; this.impactVehicle = other ?? null; }
       this.spin += off * (nx * fz - nz * fx) * -vn * 0.06;
-      if (other) other.speed *= 0.6;
+      if (other) {
+        // struck from behind, a vehicle is shoved along its lane; from any other side it only loses speed
+        const along = -(nx * Math.sin(other.yaw) + nz * Math.cos(other.yaw));
+        other.speed = along > 0.35 ? Math.max(other.speed * 0.9, Math.min(-vn, 16) * 0.55 * along) : other.speed * 0.6;
+      }
     };
     for (let k = 0; k < n; k++) {
       const off = (k / (n - 1) * 2 - 1) * (L / 2 - rad);

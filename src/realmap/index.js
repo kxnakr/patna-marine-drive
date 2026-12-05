@@ -90,7 +90,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const facade = TX.facadeTextures();
   const bldMat = new THREE.MeshStandardMaterial({ map: facade.map, vertexColors: true, roughness: 0.92, emissive: 0xffffff, emissiveMap: facade.emissive, emissiveIntensity: 0 });
   facadePatch(bldMat, 'far', { ground: GROUND, storey: 3.2, plinth: 0, low: !!quality.low });   // rx-houses: plaster scan + weathering on the far LOD
-  onNight((n) => { bldMat.emissiveIntensity = n * 0.85; }); waveMaterial(bldMat);   // env-life: windows light up one by one
+  onNight((n) => { bldMat.emissiveIntensity = n * 1.5; }); waveMaterial(bldMat);   // env-life: windows light up one by one
   // [rx-road] wetness is handled inside asphaltLook (roadPatina no longer applied to the Ganga Path)
   const streetMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), A.tex.asphalt, 5, { k: 0.75, nor: 0.4, rough: 0.8, last: WET_MASK });
   const ghatMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.concrete, 2, { k: 0.5, nor: 0.5 });
@@ -213,7 +213,10 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     const im = new THREE.InstancedMesh(g, m, heads.length), o = new THREE.Object3D();
     heads.forEach(([x, y, z, yaw], i) => { o.position.set(x, y + 0.06, z); o.rotation.set(0, yaw, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
     im.frustumCulled = false; im.renderOrder = 2; add(im);
-    onNight((n) => { m.opacity = n; im.visible = n > 0.03; }); waveMaterial(m);
+    // seen from above, dark asphalt returns little of the lamp light: a faint glow keeps the lit road readable from the air
+    const wash = new THREE.MeshBasicMaterial({ map: m.map, color: 0xffdcb0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const glow = new THREE.InstancedMesh(g, wash, heads.length); glow.instanceMatrix = im.instanceMatrix; glow.frustumCulled = false; glow.renderOrder = 2; add(glow);
+    onNight((n) => { m.opacity = n; im.visible = glow.visible = n > 0.03; wash.opacity = n * 0.11; }); waveMaterial(m); waveMaterial(wash);
   }
   stats.lamps = lamps.length;
 
