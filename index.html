@@ -42,7 +42,35 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 #zoneBox{position:absolute;right:28px;bottom:150px;text-align:right;transition:opacity .4s;opacity:0}
 #zone{font:900 italic 34px/1 var(--disp);text-shadow:0 3px 0 #000,0 0 20px rgba(0,0,0,.7)}
 #zoneSub{font:700 11px var(--body);letter-spacing:.32em;text-transform:uppercase;color:var(--acc);margin-top:6px;text-shadow:0 1px 0 #000}
-#clock{position:absolute;right:26px;top:20px;font:800 18px var(--body);letter-spacing:.12em;text-shadow:0 2px 0 #000}
+#clock{position:absolute;right:26px;top:20px;font:800 18px var(--body);letter-spacing:.12em;text-shadow:0 2px 0 #000;display:flex;align-items:center;gap:10px}
+#envBtn{pointer-events:auto;cursor:pointer;font:800 9.5px var(--body);letter-spacing:.14em;padding:4px 7px;border-radius:3px;border:1px solid #ffffff40;background:#0b111acc;color:#cfd6df;text-shadow:none}
+#envBtn[data-state="live"],.envTag.live{color:#7ee787;border-color:#7ee78766}
+#envBtn[data-state="cached"],.envTag.cached{color:#a5d6ff;border-color:#a5d6ff66}
+#envBtn[data-state="stale"],.envTag.stale{color:#f2cc60;border-color:#f2cc6066}
+#envBtn[data-state="sim"],.envTag.sim{color:#ffa198;border-color:#ffa19866}
+#envBtn[data-state="custom"],.envTag.custom{color:#d2a8ff;border-color:#d2a8ff66}
+#envBtn[data-state="lapse"],.envTag.lapse{color:#ffb04a;border-color:#ffb04a66}
+.envPanel{position:fixed;right:20px;top:56px;z-index:12;width:372px;max-height:calc(100vh - 80px);overflow:auto;background:rgba(6,9,14,.93);border:1px solid #2a3240;border-radius:4px;padding:12px 14px 14px;font:12px/1.35 var(--body);color:#cfd6df;user-select:none}
+.envHead{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;letter-spacing:.08em;text-transform:uppercase;font-size:11px;color:#fff}
+.envX{background:none;border:0;color:#8a96a6;font-size:18px;cursor:pointer;line-height:1}
+.envModes{display:flex;gap:4px;margin-bottom:8px}
+.envModes button,.envLapse button{flex:1;background:#141b26;border:1px solid #2a3240;color:#cfd6df;padding:6px 4px;border-radius:3px;font:700 11px var(--body);cursor:pointer}
+.envModes.small button{padding:4px 2px;font-size:10.5px}
+.envModes button.on{background:#ffb04a;color:#000;border-color:#ffb04a}
+.envProv{display:flex;gap:8px;align-items:baseline;padding:7px 8px;background:#0e141d;border-radius:3px;margin-bottom:8px;color:#aab3bf}
+.envTag{font:800 9.5px var(--body);letter-spacing:.12em;padding:2px 6px;border:1px solid;border-radius:3px;white-space:nowrap}
+.envRows{display:grid;gap:1px}
+.envRow{display:grid;grid-template-columns:104px 1fr auto;gap:8px;padding:3px 0;border-bottom:1px solid #ffffff0d;align-items:baseline}
+.envKey{color:#8a96a6}.envVal{color:#fff;font-variant-numeric:tabular-nums}
+.envSrc{font:700 9px var(--body);letter-spacing:.08em;text-transform:uppercase;color:#8a96a6}
+.envSrc[data-s="measured"]{color:#7ee787}.envSrc[data-s="forecast"]{color:#a5d6ff}.envSrc[data-s="simulated"]{color:#ffa198}.envSrc[data-s="custom"]{color:#d2a8ff}
+.envNote{margin:6px 0 4px;font-size:10.5px;color:#7d8794}
+.envBox{margin-top:10px;padding-top:8px;border-top:1px solid #2a3240}.envBox.dim{opacity:.55}
+.envSub{font:800 10px var(--body);letter-spacing:.14em;text-transform:uppercase;color:#ffb04a;margin-bottom:6px}
+.envSlider{display:grid;grid-template-columns:52px 1fr 104px;gap:8px;align-items:center;margin:3px 0}
+.envSlider input{width:100%;accent-color:#ffb04a}.envOut{text-align:right;color:#fff;font-variant-numeric:tabular-nums}
+.envLapse{display:flex;gap:4px;align-items:center}.envLapse input{background:#141b26;border:1px solid #2a3240;color:#fff;border-radius:3px;padding:4px;font:11px var(--body)}
+.envLapse input[type=number]{width:44px}
 #wanted{position:absolute;right:26px;top:72px;text-align:right;padding:7px 10px 8px;background:#0b111ae8;border-right:3px solid #e0a954;border-radius:3px}
 #wantedStars{display:flex;gap:2px;justify-content:flex-end;font-size:19px;line-height:1.15}
 #wantedStars span{color:#647182}
@@ -82,6 +110,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
     <div><b>V</b>first person</div>
     <div><b>T</b>day · sunset · night</div>
     <div><b>Y</b>clear · monsoon · fog</div>
+    <div><b>G</b>environment: live · custom · time-lapse</div>
     <div><b>H</b>horn · <b>N</b>sound</div>
     <div><b>M</b>map · set waypoint</div>
     <div><b>R</b>reset to road</div>
@@ -93,7 +122,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
   <div id="mapWrap"><canvas id="minimap" width="190" height="190"></canvas></div>
   <div id="zoneBox"><div id="zone"></div><div id="zoneSub"></div></div>
   <div id="speedo"><span id="spd">0</span><small>KM/H</small><div id="barWrap"><div id="spdBar"></div></div><div id="vehName">SUV</div></div>
-  <div id="clock"></div>
+  <div id="clock"><span id="clockTime"></span><button id="envBtn" data-state="sim" title="Environment (G)">…</button></div>
   <div id="wanted" class="hidden" role="status" aria-live="polite"><div id="wantedStars" aria-hidden="true"><span>★</span><span>★</span><span>★</span><span>★</span><span>★</span></div><span id="wantedState"></span></div>
   <div id="tip">Tab · controls</div>
   <div id="prompt"></div>
@@ -105,7 +134,7 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
     <div><b>W</b>/<b>S</b> gas · brake</div><div><b>A</b>/<b>D</b> steer</div>
     <div><b>␣</b> handbrake / jump</div><div><b>F</b> exit · enter · hijack</div>
     <div><b>⇧</b> sprint · <b>Alt</b> jog · <b>Ctrl</b> crouch</div><div><b>C</b> camera · <b>V</b> first person</div>
-    <div><b>T</b> day · sunset · night</div><div><b>Y</b> weather</div><div><b>P</b> ambient occlusion</div><div><b>R</b> reset</div>
+    <div><b>T</b> day · sunset · night</div><div><b>Y</b> weather</div><div><b>G</b> environment</div><div><b>P</b> ambient occlusion</div><div><b>R</b> reset</div>
     <div><b>H</b> horn</div><div><b>N</b> sound</div><div><b>M</b> map</div>
     <div><b>E</b> / click punch</div><div><b>Esc</b> cancel approach</div>
     <div><b>Tab</b> controls</div><div><b>F3</b> inspect movement</div>

@@ -106,3 +106,5 @@ All ambience is synthesized in the browser with WebAudio; no recordings are used
 car-roof drumming), thunder, wind, birds (house crow, common myna, red-vented bulbul, black kite, rose-ringed parakeets),
 crickets, frogs, dog barks, river lapping, oars, traffic hum, horns, bike engines and crowd babble are generated from
 noise, oscillators and simple modal/formant models in src/env/audio-synth.js.
+- `src/env/astro.js`: sun/moon position, rise/set and moon phase formulas ported from SunCalc by Vladimir Agafonkin (BSD-2-Clause, https://github.com/mourner/suncalc), with rise/set polished by bisection.
+- Live weather: Open-Meteo (https://open-meteo.com), free, no key, CC BY 4.0 data. Fetched at runtime in `src/env/live.js`.

@@ -17,6 +17,9 @@ await page.route('http://game.local/**', (route) => {
   if (!f.startsWith(ROOT) || !fs.existsSync(f)) return route.fulfill({ status: 404, body: 'nf' });
   route.fulfill({ status: 200, contentType: TYPES[path.extname(f)] || 'application/octet-stream', body: fs.readFileSync(f) });
 });
+// BLOCK=1 aborts Open-Meteo (API-down test); INIT runs before page scripts (e.g. seed localStorage)
+if (process.env.BLOCK) await page.route(/open-meteo\.com/, (route) => route.abort());
+if (process.env.INIT) await page.addInitScript(process.env.INIT);
 page.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message));
 page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.type() + ' ' + m.text()); });
 await page.goto(`http://game.local/index.html?capture&${query}`);
@@ -34,6 +37,7 @@ for (const [n, ks] of segs) {
 const ms = (Date.now() - t0) / Math.max(1, total);
 const info = await page.evaluate(() => { const g = window.__game; if (!g) return null; const c = g.car; return { mode: g.mode, x: +c.x.toFixed(1), z: +c.z.toFixed(1), kmh: Math.round(c.speed * 3.6), calls: g.renderer.info.render.calls, tris: g.renderer.info.render.triangles }; });
 if (process.env.END) await page.evaluate(process.env.END);
+if (process.env.PROBE) console.log('PROBE ' + JSON.stringify(await page.evaluate(process.env.PROBE)));
 await page.screenshot({ path: `${OUT}/${name}.png` });
 console.log(JSON.stringify({ info, msPerStep: ms.toFixed(1) }));
 console.log(errs.filter((e)=>!e.includes("useProgram")).slice(0, 15).join('\n'));

@@ -9,6 +9,15 @@ export class HUD {
     this.clockEl = $('clock'); this.promptEl = $('prompt'); this.toastEl = $('toast'); this.modeEl = $('vehName');
     this.wantedEl = $('wanted'); this.wantedState = $('wantedState'); this.wantedStars = [...$('wantedStars').children];
     this.lastZone = ''; this.zoneT = 0; this.toastT = 0;
+    // env-core: the clock shows the environment's IST time (the same instant that places the sun)
+    this.clockTime = $('clockTime'); this.envBtn = $('envBtn'); this.lastClock = ''; this.lastBadge = '';
+    this.onEnvButton = null;
+    this.envBtn?.addEventListener('click', (e) => { e.stopPropagation(); this.onEnvButton?.(); });
+  }
+  envBadge(b) {
+    const key = b.cls + b.text + b.detail;
+    if (key === this.lastBadge || !this.envBtn) return;
+    this.lastBadge = key; this.envBtn.textContent = b.text; this.envBtn.dataset.state = b.cls; this.envBtn.title = b.detail + ' · G: environment';
   }
   zone(name, dt) {
     if (name !== this.lastZone) {
@@ -25,8 +34,9 @@ export class HUD {
     this.unitEl.style.width = Math.min(100, kmh / maxKmh * 100) + '%';
     this.modeEl.textContent = label;
   }
-  clock(night, gold = 0) {
-    this.clockEl.textContent = night > 0.5 ? '9:40 PM' : gold > 0.5 ? '5:45 PM' : '4:20 PM';
+  clock(label) {
+    if (label === this.lastClock) return;
+    this.lastClock = label; (this.clockTime || this.clockEl).textContent = label;
   }
   prompt(text) { this.promptEl.textContent = text || ''; this.promptEl.style.opacity = text ? 1 : 0; }
 
