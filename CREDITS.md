@@ -100,3 +100,9 @@ All from [Poly Haven](https://polyhaven.com), CC0 1.0. They are repacked into al
 - Stone pitching: coral_stone_wall (Dimitrios Savva).
 - Trees and shrubs: jacaranda_tree (Rico Cilliers, with guidance from Rob Tuytel). The trunk and limbs were decimated in Blender into `assets/models/neem_wood.glb`. The impostor `assets/tex/trees/neem_imp.png` and the leaf-cluster cards `assets/tex/trees/neem_cards.png` are renders of this model.
 - The grass blades, stones, brick pieces, leaves, litter and kans clumps are built in code.
+
+## Environment audio (src/env/audio-*.js)
+All ambience is synthesized in the browser with WebAudio; no recordings are used. Rain (roar, drops on road/water/leaves,
+car-roof drumming), thunder, wind, birds (house crow, common myna, red-vented bulbul, black kite, rose-ringed parakeets),
+crickets, frogs, dog barks, river lapping, oars, traffic hum, horns, bike engines and crowd babble are generated from
+noise, oscillators and simple modal/formant models in src/env/audio-synth.js.

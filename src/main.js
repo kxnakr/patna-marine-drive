@@ -190,7 +190,7 @@ car.setDriven(true); parked.push(car);
 const walker = new Walker(scene);
 let mode = 'car';
 const fullmap = createFullMap({ real: REAL, world, scene, hud, getFocus: () => mode === 'car' ? car : walker, getPolice: () => police?.active ?? [],
-  onPause: (p) => { if (sound.on && sound.master) sound.master.gain.setTargetAtTime(p ? 0 : 0.5, sound.ctx.currentTime, 0.05); } });
+  onPause: (p) => sound.pause(p) });
 for (const v of traffic.vehicles) if (Math.hypot(v.x - car.x, v.z - car.z) < 30) traffic.hide(v);
 
 // ---------- input ----------
@@ -503,6 +503,11 @@ const hpEl = Object.assign(document.createElement('div'), { style: 'height:100%;
 hpWrap.appendChild(hpEl); document.body.appendChild(hpWrap);
 const vign = Object.assign(document.createElement('div'), { style: 'position:fixed;inset:0;pointer-events:none;z-index:15;opacity:0;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 45%,rgba(150,0,0,.75) 100%)' });
 document.body.appendChild(vign);
+const envAudioState = { inCar: false, speed: 0, world, traffic, people: null, focus: null, scene };
+const envAudio = (focus) => {
+  envAudioState.inCar = mode === 'car'; envAudioState.speed = mode === 'car' ? car.speed : walker.speed;
+  envAudioState.people = crowd.people; envAudioState.focus = focus; return envAudioState;
+};
 function step(dt, draw = true) {
   const cpuStart = inspector.enabled ? performance.now() : 0;
   dt = Math.max(.001,dt);
@@ -671,6 +676,7 @@ function step(dt, draw = true) {
   }
   if (sound.on) sound.ambience(focus, camS.yaw + camS.uYaw, mode === 'car', world.vendorSteam || [],
     traffic.near(focus.x,focus.z,95));
+  sound.envUpdate(dt, camera, envAudio(focus));   // env-audio: rain, thunder, wind, birds, river, traffic, crowd
   if (carProbe && mode==='car') { carProbe.attach(car); carProbe.update(scene); }
   if (t >= shadowAt) {
     renderer.shadowMap.needsUpdate = true;
@@ -750,7 +756,7 @@ if (Q.has('capture')) {
   window.__press = (c) => once.add(c);
   window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, weather, camS, camera, renderer, crowd, life, police, get hp() { return hp; }, set hp(v) { hp = v; }, interactions, get jack() { return interactions.active; }, get parked() { return parked; }, fullmap,
     // rx-light: headless camera checks (move the camera, refresh the shadow box, render with post)
-    sun, post, draw() { renderer.shadowMap.needsUpdate = true; drawFrame(); } };
+    sun, post, sound, draw() { renderer.shadowMap.needsUpdate = true; drawFrame(); } };
 } else {
   // Resolve and upload the first visible frame while the loading screen is still up.
   updateCamera(.016);
