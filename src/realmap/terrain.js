@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { riverSurface, riverDepthTexture } from '../river.js';
 import { GROUND, WATER_Y } from './data.js';
 import { Tiles } from './batch.js';
+import { splatMaterial, fbm2 } from '../ground-pbr.js';   // [rx-ground]
 
 export const LAND_RGB = [
   [150, 138, 116],  // 0 city ground (dusty)
@@ -86,6 +87,57 @@ export function landTexture(land) {
   t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
   return t;
+}
+
+// [rx-ground] Photo-real ground on the land raster: each land class gives weights for the eight PBR
+// layers of ground-pbr.js (dirt, cracked silt, damp mud, sand | wet sand, grass, field soil, straw),
+// broken up by noise so patches of grass, cracked pans and damp hollows have height-blended edges.
+const CLASS_W = [
+  [1, 0.5, 0.35, 0, 0, 0.35, 0, 0.3],      // 0 city ground: bare mud
+  [0, 0, 1, 0.2, 0.5, 0, 0, 0],            // 1 river bed
+  [0, 0, 0, 1, 0, 0, 0, 0.05],             // 2 sand
+  [0.35, 0.1, 0, 0.1, 0, 0.6, 0, 0.7],     // 3 wild grass / scrub
+  [0.15, 0, 0, 0, 0, 0.9, 0, 0.45],        // 4 park
+  [0.6, 0.15, 0, 0, 0, 0.35, 0, 0.6],      // 5 pitch / maidan (dusty, worn)
+  [0.1, 0, 0, 0, 0, 0.3, 1, 0.15],         // 6 farmland
+  [0.5, 0.1, 0, 0, 0, 0.6, 0, 0.35],       // 7 campus
+  [0.3, 0, 0, 0, 0, 0.5, 0, 0.6],          // 8 cemetery
+];
+const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+// per-layer noise factors (same formulas as the shader below)
+function classMod(x, z) {
+  const n1 = fbm2(x * 0.045, z * 0.045), n2 = fbm2(x * 0.11 + 19, z * 0.11 + 19), n3 = fbm2(x * 0.07 + 41, z * 0.07 + 41), n4 = fbm2(x * 0.21 + 5, z * 0.21 + 5);
+  const g = sm(0.35, 0.7, n3);
+  return [0.7 + 0.6 * n4, sm(0.5, 0.72, n1) * 1.6, sm(0.58, 0.78, n2) * 1.4, 1, 1, 0.25 + 1.4 * g, 0.8 + 0.4 * n4, 0.3 + 1.2 * g];
+}
+// share of the two grass layers at a point (drives the 3D grass density)
+export function terrainGrass(land, x, z) {
+  const c = CLASS_W[land.classAt(x, z)] || CLASS_W[0], m = classMod(x, z);
+  let s = 0; const w = c.map((v, k) => { const q = v * m[k]; s += q; return q; });
+  return s > 0 ? (w[5] + w[7]) / s : 0;
+}
+export function terrainMaterial(land) {
+  const { w, h, data } = land;
+  const a = new Uint8Array(w * h * 4), b = new Uint8Array(w * h * 4);
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+    const W = CLASS_W[data[r * w + c]] || CLASS_W[0], o = ((h - 1 - r) * w + c) * 4;
+    for (let k = 0; k < 4; k++) { a[o + k] = W[k] * 255; b[o + k] = W[4 + k] * 255; }
+  }
+  const tex = (d) => { const t = new THREE.DataTexture(d, w, h, THREE.RGBAFormat); t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.needsUpdate = true; return t; };
+  const ex = land.cell * h, ez = land.cell * w;
+  return splatMaterial(new THREE.MeshStandardMaterial({ roughness: 1 }), {
+    key: 'realTerrain',
+    uniforms: { gLW0: { value: tex(a) }, gLW1: { value: tex(b) }, gLand: { value: new THREE.Vector4(land.x0, land.z0, 1 / ex, 1 / ez) } },
+    fdecl: 'uniform sampler2D gLW0, gLW1; uniform vec4 gLand;',
+    weights: `
+      vec2 luv = vec2((vGW.z - gLand.y) * gLand.w, (vGW.x - gLand.x) * gLand.z);
+      vec4 c0 = texture2D(gLW0, luv), c1 = texture2D(gLW1, luv);
+      vec2 p = vGW.xz;
+      float n1 = gFbm(p * .045), n2 = gFbm(p * .11 + 19.), n3 = gFbm(p * .07 + 41.), n4 = gFbm(p * .21 + 5.);
+      float g = smoothstep(.35, .7, n3);
+      w0 = c0 * vec4(.7 + .6 * n4, smoothstep(.5, .72, n1) * 1.6, smoothstep(.58, .78, n2) * 1.4, 1.);
+      w1 = c1 * vec4(1., .25 + 1.4 * g, .8 + .4 * n4, .3 + 1.2 * g);`,
+  });
 }
 
 // Ganga surface: same silt-flow look as the compressed world, as one large subdivided plane.

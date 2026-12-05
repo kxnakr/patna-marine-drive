@@ -8,7 +8,8 @@
 import * as THREE from 'three';
 import { A } from '../assets.js';
 import { rng, merge, box, paint } from '../geo.js';
-import { textures as mudTextures } from '../city-ground.js';
+import { splatMaterial, soilWeights } from '../ground-pbr.js';   // [rx-ground]
+import { shrubGeometry, foliageMaterial } from './trees.js';   // [rx-ground]
 import { addGolghar } from '../patna.js';
 import { signTexture } from '../tex.js';
 import { grillTexture } from '../city-atlas.js';
@@ -108,72 +109,22 @@ function mohallaInfill({ allB, index, streets, land, cws }) {
   return added;
 }
 
-// ---------------------------------------------------------------- mud shading
-const MUD_GLSL = `
-  float mHash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
-  float mNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
-    return mix(mix(mHash(i), mHash(i + vec2(1, 0)), f.x), mix(mHash(i + vec2(0, 1)), mHash(i + vec2(1, 1)), f.x), f.y); }
-  float mFbm(vec2 p) { return mNoise(p) * .5 + mNoise(p * 2.03 + 7.1) * .3 + mNoise(p * 4.1 + 3.7) * .2; }
-  vec3 mudAt(vec2 wp, float paths) {
-    vec3 mud = mix(texture2D(uMud, wp / 3.1).rgb, texture2D(uMud, wp / 11.3 + .37).rgb, .4);
-    vec3 crack = texture2D(uCrack, wp / 2.6).rgb * vec3(.93, .86, .76);
-    vec3 damp = texture2D(uDamp, wp / 2.9).rgb;
-    float n1 = mFbm(wp * .045), n2 = mFbm(wp * .11 + 19.), n3 = mFbm(wp * .3 + 5.);
-    float cr = smoothstep(.56, .72, n1), dp = smoothstep(.6, .78, n2) * (1. - cr);
-    vec3 g = mix(mud, crack, cr * .85);
-    g = mix(g, damp * .85, dp * .8);
-    // worn footpaths: two meandering families of lighter, smoother bands
-    float p1 = 1. - smoothstep(.0, .7, abs(sin(wp.x * .031 + n1 * 4.) * 14. + wp.y * .37 - floor(wp.y * .37 / 40.) * 40. - 20.));
-    float p2 = 1. - smoothstep(.0, .6, abs(sin(wp.y * .027 + n2 * 4.) * 12. + wp.x * .41 - floor(wp.x * .41 / 55.) * 55. - 27.));
-    float path = max(p1, p2) * paths * smoothstep(.35, .6, mNoise(wp * .013 + 3.));
-    g = mix(g, g * 1.12 + vec3(.03, .025, .015), path * .6);
-    // patches of dry grass and weeds
-    float weed = smoothstep(.62, .8, mFbm(wp * .07 + 41.)) * (1. - path);
-    g = mix(g, g * vec3(.82, .9, .62), weed * .55);
-    return g * (.9 + n3 * .2);
-  }`;
-function mudUniforms(sh) { const t = mudTextures(); sh.uniforms.uMud = { value: t.mud }; sh.uniforms.uCrack = { value: t.crack }; sh.uniforms.uDamp = { value: t.damp }; }
-
-// Patch the real-map terrain material: city land classes become bare Gangetic mud.
-export function mudGround(mat, landImg) {
-  const { w, h, data } = landImg;
-  const m = new Uint8Array(w * h * 4);
-  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) { const o = ((h - 1 - r) * w + c) * 4; m[o] = (CITY_MUD[data[r * w + c]] || 0) * 255; m[o + 3] = 255; }
-  const mask = new THREE.DataTexture(m, w, h, THREE.RGBAFormat);
-  mask.magFilter = THREE.LinearFilter; mask.minFilter = THREE.LinearFilter; mask.needsUpdate = true;
-  const prev = mat.onBeforeCompile;
-  mat.onBeforeCompile = (sh, r) => {
-    prev?.call(mat, sh, r);
-    mudUniforms(sh); sh.uniforms.uMudMask = { value: mask };
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D uMud, uCrack, uDamp, uMudMask;' + MUD_GLSL)
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        { float mw = texture2D(uMudMask, vMapUv).r;
-          if (mw > 0.01) diffuseColor.rgb = mix(diffuseColor.rgb, mudAt(vPW.xz, 1.) * vec3(1.02, .97, .9), mw); }`);
-  };
-  const key = mat.customProgramCacheKey?.() || '';
-  mat.customProgramCacheKey = () => key + '|cityMudReal';
-  return mat;
-}
+// ---------------------------------------------------------------- slope ground
+// [rx-ground] The city-side embankment slope on the PBR splat (ground-pbr.js): dusty soil, cracked pans and
+// patchy dry grass, with erosion rills running down the slope and darker shrub litter.
 function slopeMudMaterial() {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-  mat.onBeforeCompile = (sh) => {
-    mudUniforms(sh);
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vMP; attribute float aRill;\nvarying float vRill;')
-      .replace('#include <fog_vertex>', '#include <fog_vertex>\nvMP = (modelMatrix * vec4(transformed, 1.0)).xyz; vRill = aRill;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vMP; varying float vRill; uniform sampler2D uMud, uCrack, uDamp;' + MUD_GLSL)
-      .replace('#include <map_fragment>', `
-        vec3 g = mudAt(vMP.xz, 0.);
-        // erosion rills running down the slope and darker shrub litter
-        float rill = smoothstep(.83, .97, mNoise(vec2(vRill * .9, vMP.y * .3)));
-        float litter = smoothstep(.5, .75, mFbm(vMP.xz * .35 + 9.));
-        g *= 1. - rill * .35;
-        g = mix(g, g * vec3(.62, .66, .48), litter * .5);
-        diffuseColor.rgb *= g * 1.05;`);
-  };
-  mat.customProgramCacheKey = () => 'slopeMudReal';
-  return mat;
+  return splatMaterial(mat, {
+    key: 'slopeMudReal',
+    vdecl: 'attribute float aRill; varying float vRill;', vertex: 'vRill = aRill;',
+    fdecl: 'varying float vRill;',
+    weights: soilWeights({ grass: 1.5, damp: 0.4 }),
+    post: `
+      float rill = smoothstep(.83, .97, gNoise(vec2(vRill * .9, vGW.y * .3)));
+      float litter = smoothstep(.5, .75, gFbm(vGW.xz * .35 + 9.));
+      diffuseColor.rgb *= 1. - rill * .3;
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(.72, .7, .6), litter * .35);`,
+  });
 }
 
 // ---------------------------------------------------------------- build
@@ -282,11 +233,9 @@ export function buildCitySide(scene, W, { cws, index, land, terrain, allB, stree
   }
 
   // ---------- shrubs: crossed leaf cards, instanced per 500 m chunk ----------
-  if (A.tree?.bush) {
-    const planes = [0, 1, 2].map((k) => { const p = new THREE.PlaneGeometry(1.6, 0.8); p.translate(0, 0.4, 0); p.rotateY(k * Math.PI / 3); p.deleteAttribute('normal'); p.computeVertexNormals(); return p; });
-    const g = merge(planes);
-    { const nn = g.attributes.normal; for (let i = 0; i < nn.count; i++) nn.setXYZ(i, nn.getX(i) * 0.3, 1, nn.getZ(i) * 0.3); }
-    const m = new THREE.MeshStandardMaterial({ map: A.tree.bush, alphaTest: .33, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.9 });
+  {   // [rx-ground] leaf-cluster domes (trees.js) instead of flat crossed cards
+    const g = shrubGeometry(R);
+    const m = foliageMaterial('shrub', 0.6);
     const byChunk = new Map();
     const keep = low ? shrubSpots.filter((_, i) => i % 2 === 0) : shrubSpots;
     for (const s of keep) { const k = Math.floor(s[0] / 500) + ':' + Math.floor(s[2] / 500); let a = byChunk.get(k); if (!a) byChunk.set(k, a = []); a.push(s); }
@@ -295,7 +244,7 @@ export function buildCitySide(scene, W, { cws, index, land, terrain, allB, stree
       const im = new THREE.InstancedMesh(g, m, list.length);
       list.forEach(([x, y, z, s], i) => {
         o.position.set(x, y, z); o.scale.set(s, s * (0.7 + R() * 0.7), s); o.rotation.set(0, R() * 6, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix);
-        im.setColorAt(i, cc.setHSL(0.14 + R() * 0.1, 0.2 + R() * 0.2, 0.62 + R() * 0.3));
+        im.setColorAt(i, cc.setHSL(0.16 + R() * 0.08, 0.12 + R() * 0.15, 0.45 + R() * 0.2));
       });
       im.computeBoundingSphere(); im.name = 'city shrubs';
       // streamed by the instances' bounds (Streamer.add would read the card geometry)

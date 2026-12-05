@@ -14,14 +14,17 @@ import { buildRoad, buildLamps, buildParapets, buildMedianShrubs, roadStudPoints
 import * as RX from './road-look.js';   // [rx-road]
 import { buildRealBridges, parapetGaps } from './bridges-real.js';   // real-roads
 import { decodeBuildings, decodeStreets, buildStreets, infill, buildBuildings, buildTanks, placeSigns, buildSignMeshes, SpatialGrid, shopTextures } from './city.js';
-import { Terrain, landTexture, buildWater, buildGhats, ghatHeight } from './terrain.js';
+import { Terrain, landTexture, buildWater, buildGhats, ghatHeight, terrainMaterial, terrainGrass } from './terrain.js';
+import { groundSet, soilMaterial, soilGrass } from '../ground-pbr.js';   // [rx-ground]
+import { buildGroundDetail } from './ground-detail.js';   // [rx-ground]
+import { WATER_Y } from './data.js';   // [rx-ground]
 import { buildLanePaths } from './lanes.js';
 import { buildTrees } from './trees.js';
 import { roadPatina } from '../scene-detail.js';
 import { decodeLinks, LinkIndex, buildLinks } from './links.js';
 import { realHouses } from './houses.js';                                         // real-city
 import { facadePatch } from '../house-pbr.js';                                    // rx-houses
-import { prepareCity, mudGround, buildCitySide, cityLandmarks } from './cityside.js';   // real-city
+import { prepareCity, buildCitySide, cityLandmarks } from './cityside.js';   // real-city
 import { ghatSites, riverRoadOptions, buildRiverside } from './riverside.js';   // [real-river]
 
 const MEDIAN_MAX = 14;
@@ -62,7 +65,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const concMat = RX.concreteLook();
   const medianMat = RX.medianLook();
   // [/rx-road]
-  const slopeMat = pbrTop(new THREE.MeshStandardMaterial({ color: 0x9a9670, roughness: 1 }), A.tex.grass, 4, { k: 0.85, nor: 0.6 });
+  const slopeMat = soilMaterial({ grass: 1.6, damp: 0.3, key: 'roadSlope' });   // [rx-ground] embankment earth: PBR splat soil + dry grass
   const facade = TX.facadeTextures();
   const bldMat = new THREE.MeshStandardMaterial({ map: facade.map, vertexColors: true, roughness: 0.92, emissive: 0xffffff, emissiveMap: facade.emissive, emissiveIntensity: 0 });
   facadePatch(bldMat, 'far', { ground: GROUND, storey: 3.2, plinth: 0, low: !!quality.low });   // rx-houses: plaster scan + weathering on the far LOD
@@ -106,8 +109,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const terrain = new Terrain(land, 20);
   // [real-river] floodplain, diara, channel bed, embankment pitching, ghats, kans, boats (src/realmap/riverside.js)
   const river = W.river = buildRiverside(scene, { land, terrain, eb, sites: riverSites, stream, quality });
-  const groundMat = pbrTop(new THREE.MeshStandardMaterial({ map: landTexture(osm.land.img), roughness: 1 }), A.tex.grass, 5, { k: 0.55, nor: 0.5 });
-  mudGround(groundMat, osm.land.img);   // real-city: bare mud on the city land classes
+  const groundMat = terrainMaterial(land);   // [rx-ground] PBR splat ground on the land classes (terrain.js)
   const keepTile = (x, z) => { const q = index.query(x, z, 3200); return !!q; };
   const groundMeshes = terrain.meshes(groundMat, 1000, keepTile, river.skipCell);
   for (const m of groundMeshes) { add(m); stream.add(m, 3200); }
@@ -213,7 +215,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
 
   // ---------- trees (parks, maidans, along streets, roadside) ----------
   const trees = buildTrees({ land, streets, index, citySide, occupiedBy: allB, R, quality, extra: citySideBits.treeSpots, built: citySideBits.built });
-  if (trees) { add(trees.mesh); stats.trees = trees.count; }
+  if (trees) { add(trees.mesh); scene.add(trees.group); stats.trees = trees.count; }   // [rx-ground] near LOD group
 
   // ---------- named bridges: built above with the junction ramps (bridges-real.js, real-roads) ----------
 
@@ -447,12 +449,43 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     g.restore();
   };
 
+  // [rx-ground] near-camera 3D grass, stones, brick bits, leaves and litter (ground-detail.js). The
+  // near field asks: ground height, grass share of the ground splat, debris density, how urban the spot is.
+  const gd = (() => {
+    const q2 = {}, built = citySideBits.built;
+    const sample = (x, z) => {
+      const h = W.groundAt(x, z);
+      if (h < WATER_Y + 0.25) return [h, 0, 0, 0];
+      const r = index.query(x, z, 60, -1, q2);
+      if (r && r.c.b[r.i] !== 1) {
+        const gap = r.c.gap[r.i], lo = gap > MEDIAN_MAX ? CW_IN - 0.5 : -gap - 0.3;
+        if (r.u >= lo && r.u <= PARAPET + 0.15) return [h, 0, 0, 0];                          // deck and median
+        if (r.c.dir === 1 && r.u > 0 && r.u < PARAPET + 23) return [h, 0, 0.12, 0];            // river-side stone pitching
+        const t = r.u > 0 ? (r.u - PARAPET - 0.15) / (EMB * 2) : (lo - r.u) / (EMB * 2);
+        if (t < 1) { const g = soilGrass(x, z, 1.6) * 1.8; return [h, g / (g + 0.8), 0.15, 0.3]; }   // earth slopes (share as in the splat)
+      }
+      if (river.ghatAt(x, z) !== null) return [h, 0, 0.1, 0.4];
+      const fg = river.grassAt(x, z);
+      if (fg >= 0) return [h, fg, 0.07, 0];                                                    // floodplain
+      if (built(x, z)) return [h, 0, 0, 0];
+      const g = terrainGrass(land, x, z);
+      const nearHouse = built(x + 2.5, z) || built(x - 2.5, z) || built(x, z + 2.5) || built(x, z - 2.5);
+      const nearStreet = streetCls(x, z, 3) >= 0;
+      const deb = nearHouse ? 0.95 : nearStreet ? 0.6 : land.classAt(x, z) === 0 ? 0.22 : 0.1;
+      return [h, nearHouse ? g * 0.4 : g, deb, nearHouse || nearStreet ? 1 : 0.6];
+    };
+    return buildGroundDetail(scene, { sample, quality, R: rng(4407) });
+  })();
+  stats.groundDetail = gd.stats;
+
   // ---------- per-frame ----------
   W.setNight = (n) => W.nightSet.forEach((f) => f(n));
   W.update = (t, dt = 1 / 60) => { water.flow.value = t; river.update(t); RB.update(t, dt); };   // [real-river] boats, real-roads trains
-  W.treeFocus = () => {};
-  W.updateScenery = (camera) => { stream.update(camera.position); W.cityUpdate?.(camera); };
+  W.treeFocus = (x, z) => trees?.focus(x, z);   // [rx-ground] nearest trees as real trunk + leaf-cluster canopy
+  let gdT = 0;
+  W.updateScenery = (camera) => { stream.update(camera.position); W.cityUpdate?.(camera); gd.update(camera, gdT += 1 / 60); };   // [rx-ground] gd
   stream.update(new THREE.Vector3(eb.x[0], 0, eb.z[0]), true);
+  await groundSet().ready;   // [rx-ground] ground PBR arrays decoded before the first frame
   stats.buildMs = Math.round(performance.now() - t0);
   stats.roadKm = +(eb.len / 1000).toFixed(2);
   console.info('[realmap]', JSON.stringify(stats));
