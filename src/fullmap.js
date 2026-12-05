@@ -7,7 +7,7 @@
 // across the road (+ = river side). With ?map=real the world is already real and the map is 1:1.
 import * as THREE from 'three';
 import * as C from './config.js';
-import { loadOSM } from './realmap/data.js';
+import { streetKey, loadOSM } from './realmap/data.js';
 
 // compressed z -> a real point on the JP Ganga Path (projected onto the OSM centreline at load)
 const ANCHORS = [
@@ -180,9 +180,10 @@ export function createFullMap({ real, world, scene, hud, getFocus, getPolice = (
     for (const b of osm.buildings) { const p = decodeDm(b[3]); d.bGrid.add({ p }, bbox(p)); }
     // streets
     d.sGrid = new Grid(400); d.named = [];
+    const junctionStreets = new Set(osm.road.links.map(link => link.streetKey).filter(Boolean));
     for (const s of osm.streets) {
       const p = decodeDm(s[2]), it = { p, cls: s[0], br: s[1], n: s[3] };
-      d.sGrid.add(it, bbox(p));
+      if (!junctionStreets.has(streetKey(s[2]))) d.sGrid.add(it, bbox(p));
       if (it.n && p.length >= 4) d.named.push(it);
     }
     // the Ganga Path itself, its ramps and the big bridges
@@ -195,7 +196,10 @@ export function createFullMap({ real, world, scene, hud, getFocus, getPolice = (
       if (!d.linkWidths.has(link.w)) d.linkWidths.set(link.w, []);
       d.linkWidths.get(link.w).push(link.p);
     }
-    d.bridges = osm.bridges.map((b) => ({ p: Float32Array.from(b.p), k: b.k, n: b.n || '', w: Math.max(8, (b.lanes || 2) * 3.5 + 3), metro: /red line|metro/i.test(b.n || '') }));
+    const jpTracks = osm.jpRail?.flat() || [];
+    const trackIds = new Set(jpTracks.map(way => way.id));
+    d.bridges = osm.bridges.filter(way => !trackIds.has(way.id)).concat(jpTracks.map(way => ({ ...way, k: 'rail' })))
+      .map(b => ({ p: Float32Array.from(b.p), k: b.k, n: b.n || '', w: Math.max(8, (b.lanes || 2) * 3.5 + 3), metro: /red line|metro/i.test(b.n || '') }));
     d.center = centreline(road);
     d.landCanvas = landImage(L, d, osm.buildings);
     // compressed -> real anchors

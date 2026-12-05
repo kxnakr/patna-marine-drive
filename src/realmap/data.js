@@ -24,7 +24,15 @@ export async function loadOSM() {
   const [road, buildings, streets, poi, bridges, land, landImg] = await Promise.all([
     json('road.json'), json('buildings.json'), json('streets.json'), json('poi.json'), json('bridges.json'), json('land.json'), image('land.png'),
   ]);
-  return { road, buildings: buildings.b, streets: streets.s, poi, bridges: bridges.bridges, land: { ...land, img: landImg } };
+  return { road, buildings: buildings.b, streets: streets.s, poi, bridges: bridges.bridges, jpRail: bridges.jpRail, land: { ...land, img: landImg } };
+}
+
+// The baked street export stores endpoints in decimetres. This gives a stable
+// key for the same way in the street and junction layers.
+export function streetKey(flat) {
+  let x = 0, z = 0;
+  for (let i = 0; i < flat.length; i += 2) { x += flat[i]; z += flat[i + 1]; }
+  return [flat.slice(0, 2).join(','), [x, z].join(',')].sort().join('/');
 }
 
 // ---------------------------------------------------------------- carriageways

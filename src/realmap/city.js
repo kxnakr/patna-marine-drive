@@ -1,5 +1,7 @@
 // Real OSM building footprints (extruded), procedural infill along the real street grid where OSM has
 // no footprints yet, real shop signboards on facades, the street network and rooftop water tanks.
+import { roadFrame } from './network.js';
+import { streetKey } from './data.js';
 import * as THREE from 'three';
 import { Tiles } from './batch.js';
 import { GROUND, ring } from './data.js';
@@ -40,8 +42,9 @@ const inside = (pts, x, z) => {
 
 // ---------------------------------------------------------------- streets
 export const STREET_W = [13, 10, 8, 6, 4.5, 3];
-export function decodeStreets(list) {
-  return list.map(([cls, br, flat, name]) => ({ cls, br, pts: ring(flat), name }));
+export function decodeStreets(list, junctionStreets) {
+  return list.filter(([, , flat]) => !junctionStreets?.has(streetKey(flat)))
+    .map(([cls, br, flat, name]) => ({ cls, br, pts: ring(flat), name }));
 }
 export function buildStreets(streets, T, groundAt) {
   const col = new THREE.Color();
@@ -49,13 +52,15 @@ export function buildStreets(streets, T, groundAt) {
     if (s.br) continue; // Elevated ways are built by the bridge renderer.
     const w = STREET_W[s.cls] / 2;
     col.setHex(s.cls <= 1 ? 0x4a4b4e : s.cls <= 3 ? 0x5c5b58 : 0x6d6a63);
+    const frames = roadFrame(s.pts);
+    const heights = s.pts.map(([x, z]) => groundAt(x, z) + 0.047 - s.cls * 0.004);
+    const edge = (i, side) => [s.pts[i][0] + frames[i][0] * w * side,
+      heights[i], s.pts[i][1] + frames[i][1] * w * side];
     for (let i = 0; i + 1 < s.pts.length; i++) {
-      const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1], L = Math.hypot(bx - ax, bz - az);
-      if (L < 0.3) continue;
-      const nx = -(bz - az) / L * w, nz = (bx - ax) / L * w, ex = (bx - ax) / L * w * 0.6, ez = (bz - az) / L * w * 0.6;
-      const ya = groundAt(ax, az) + 0.05, yb = groundAt(bx, bz) + 0.05;
+      const j = i + 1, [ax, az] = s.pts[i], [bx, bz] = s.pts[j];
+      if (Math.hypot(bx - ax, bz - az) < 0.05) continue;
       T.get((ax + bx) / 2, (az + bz) / 2, 'street').quad(
-        [ax + nx - ex, ya, az + nz - ez], [ax - nx - ex, ya, az - nz - ez], [bx - nx + ex, yb, bz - nz + ez], [bx + nx + ex, yb, bz + nz + ez], [0, 1, 0], null, col);
+        edge(i, 1), edge(i, -1), edge(j, -1), edge(j, 1), [0, 1, 0], null, col);
     }
   }
 }

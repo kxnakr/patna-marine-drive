@@ -96,15 +96,19 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   // [real-river] floodplain, diara, channel bed, embankment pitching, ghats, kans, boats (src/realmap/riverside.js)
   const river = W.river = buildRiverside(scene, { land, terrain, eb, sites: riverSites, stream, quality });
   const groundMat = terrainMaterial(land);   // [rx-ground] PBR splat ground on the land classes (terrain.js)
-  const keepTile = (x, z) => { const q = index.query(x, z, 3200); return !!q; };
+  const jpLanding = (x, z) => osm.jpRail?.length && x > 4200 && z > -6100 && z < 300;
+  const keepTile = (x, z) => jpLanding(x, z) || !!index.query(x, z, 3200);
   const groundMeshes = terrain.meshes(groundMat, 1000, keepTile, river.skipCell);
-  for (const m of groundMeshes) { add(m); stream.add(m, 3200); }
+  for (const m of groundMeshes) {
+    const { x, z } = m.geometry.boundingSphere.center;
+    add(m); stream.add(m, jpLanding(x, z) ? 5600 : 3200);
+  }
   const water = buildWater(osm.land, A.tex.roadside.waterNormal, opts.sky, river.model);   // [rx-water] depth from the river grid
   add(water.mesh);
   W.water = water.mesh.material;
 
   // ---------- city ----------
-  const streets = decodeStreets(osm.streets);
+  const streets = decodeStreets(osm.streets, new Set(osm.road.links.map(link => link.streetKey).filter(Boolean)));
   // Microsoft detections inside the river polygon are boats / sand-bar huts that fall in the water: drop them
   // [int] and the footprints on the river side of the road (floodplain, sand, water: real-river's region R), only
   // along the road itself so the far bank and the old city past the road ends keep theirs
@@ -164,13 +168,20 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
 
   // ---------- junction ramps ----------
   // Compile bridges and road links together before placing supports.
-  const RB = buildRealBridges({ osm, index, cws, terrain, land, quality, concMat, onNight, streets });
+  const RB = buildRealBridges({ osm, index, cws, terrain, land, quality, concMat, onNight, streets, wet });
   const { links, linkIndex, network } = RB;
   const islands = roundaboutIslands(links);
-  for (const m of RB.meshes) { add(m); if (m.isMesh && !m.isInstancedMesh) stream.add(m, 3200); }
+  for (const m of RB.meshes) {
+    add(m);
+    if (m.isMesh && !m.isInstancedMesh) {
+      const { x, z } = m.geometry.boundingSphere.center;
+      stream.add(m, jpLanding(x, z) ? 5650 : 3200);
+    }
+  }
   W.lampPos.push(...RB.lampPos); W.bridges = RB;
   const openings = mainRoadOpenings(cws, linkIndex);
   const linkMat = RX.asphaltLook({ mode: 'plain', wet, low: quality.low });
+  const markedMat = RX.asphaltLook({ mode: 'deck', wet, low: quality.low });
   const { tiles: roadTiles, lamps: plannedLamps } = buildRoad(cws, null, 500, { ...riverOpt, openings, parapets: false });
   const roadMaterials = { road: roadMat, conc: concMat, median: medianMat, slope: slopeMat, junction: linkMat };
   for (const mesh of roadTiles.meshes(roadMaterials, { shadow: { conc: true } })) { add(mesh); stream.add(mesh, 2600); }
@@ -218,7 +229,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   stats.decks = RB.decks.length;
   const linkT = new Tiles(500);
   buildLinks(links, linkT, (x, z) => terrain.at(x, z), network, islands);
-  for (const m of linkT.meshes({ link: linkMat, conc: concMat, median: medianMat }, { shadow: { conc: true } })) { add(m); stream.add(m, 2400); }
+  for (const m of linkT.meshes({ link: linkMat, marked: markedMat, conc: concMat, median: medianMat }, { shadow: { conc: true } })) { add(m); stream.add(m, 2400); }
   stats.ramps = links.length;
   const sGridQ = new SpatialGrid(50);
   for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; sGridQ.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz, s.cls]); }

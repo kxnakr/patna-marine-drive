@@ -24,6 +24,7 @@ const LAYERS = {
   // the real bridges at the two ends and the Atal Path flyover
   bridges: `way[name~"Setu|Atal Path|Sonpur",i](${B});
             way[bridge][railway](${B});
+            way(id:1459741921,395991040,395991042,97952992,966783397,97953620,1272616217,1272616216,1272616214,1272616215);
             way[highway~"^(trunk|primary)(_link)?$"][bridge](${B});`,
   // the city street grid (drawn on the ground, gives the real block pattern)
   streets: `way[highway~"^(trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian)(_link)?$"](${B});`,

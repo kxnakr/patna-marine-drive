@@ -16,7 +16,8 @@ import path from 'path';
 import zlib from 'zlib';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
-const CACHE = path.join(HERE, 'cache');
+const CACHE = process.env.PATNA_OSM_CACHE || path.join(HERE, 'cache');
+const landOnly = process.argv.includes('--land-only');
 const OUT = path.resolve(HERE, '../../assets/osm');
 fs.mkdirSync(OUT, { recursive: true });
 const load = (n) => {
@@ -366,7 +367,7 @@ for (const e of load('bridges')) {
   const t = e.tags || {};
   if (/AIIMS|Kacchi/i.test(t.name || '')) { /* Atal Path elevated is kept below */ }
   const nm = t.name || t['name:en'] || '';
-  if (!t.bridge && !/Setu|Atal/i.test(nm)) continue;
+  if (!t.bridge || t.bridge === 'no') continue;
   for (const ch of chainsOf(e).outer) {
     const s = simplify(ch, 1);
     let len = 0; for (let i = 1; i < s.length; i++) len += Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]);
@@ -388,7 +389,7 @@ for (const w of roads) {
 }
 
 // ---------------------------------------------------------------- landcover raster
-const LAND = { cell: 8, x0: -7300, x1: 5400, z0: -8100, z1: 14100 };
+const LAND = { cell: 8, x0: -7300, x1: 8300, z0: -8100, z1: 14100 };
 const NX = Math.round((LAND.x1 - LAND.x0) / LAND.cell), NZ = Math.round((LAND.z1 - LAND.z0) / LAND.cell);
 const raster = new Uint8Array(NX * NZ); // row = x (north) index, column = z (east) index
 const classOf = (t) => {
@@ -455,14 +456,16 @@ fs.writeFileSync(path.join(OUT, 'land.png'), png(NZ, NX, img));
 // ---------------------------------------------------------------- write
 const meta = { src: 'OpenStreetMap contributors, ODbL 1.0', lat0: LAT0, lon0: LON0, axes: 'x = metres north, z = metres east, y = up', built: new Date().toISOString().slice(0, 10) };
 const write = (n, o) => { const s = JSON.stringify(o); fs.writeFileSync(path.join(OUT, n), s); return (s.length / 1024).toFixed(0) + ' KB'; };
-console.log('road      ', write('road.json', { meta, ...road, links }), `eb ${road.eb.len} m, wb ${road.wb.len} m, ${links.length} ramps`);
-console.log('buildings ', write('buildings.json', { meta, fmt: '[type, height dm, source (0 OSM est. height, 1 OSM tagged height, 2 Microsoft est. height, 3 Microsoft height), [x0,z0, dx,dz...] dm, name?]', b: bout }), `${bout.length} kept (${bout.length - msKept} OSM, ${named} named, ${bskip} tiny skipped; ${msKept} Microsoft footprints)`);
-console.log('streets   ', write('streets.json', { meta, fmt: '[class, bridge, [dx,dz...] dm delta from 0, name?]', s: sout }), `${sout.length}`);
-console.log('poi       ', write('poi.json', { meta, pois, ghats, places }), `${pois.length} pois, ${ghats.length} ghats, ${places.length} places`);
-console.log('bridges   ', write('bridges.json', { meta, bridges }), bridges.map((b) => b.n || b.k).join(', '));
+if (!landOnly) {
+  console.log('road      ', write('road.json', { meta, ...road, links }), `eb ${road.eb.len} m, wb ${road.wb.len} m, ${links.length} ramps`);
+  console.log('buildings ', write('buildings.json', { meta, fmt: '[type, height dm, source (0 OSM est. height, 1 OSM tagged height, 2 Microsoft est. height, 3 Microsoft height), [x0,z0, dx,dz...] dm, name?]', b: bout }), `${bout.length} kept (${bout.length - msKept} OSM, ${named} named, ${bskip} tiny skipped; ${msKept} Microsoft footprints)`);
+  console.log('streets   ', write('streets.json', { meta, fmt: '[class, bridge, [dx,dz...] dm delta from 0, name?]', s: sout }), `${sout.length}`);
+  console.log('poi       ', write('poi.json', { meta, pois, ghats, places }), `${pois.length} pois, ${ghats.length} ghats, ${places.length} places`);
+  console.log('bridges   ', write('bridges.json', { meta, bridges }), bridges.map((b) => b.n || b.k).join(', '));
+}
 console.log('land      ', write('land.json', { meta, ...LAND, w: NZ, h: NX, rows: 'png row 0 = north edge (x1); column 0 = z0', classes: ['city', 'water', 'sand', 'wild', 'park', 'pitch', 'farm', 'campus', 'cemetery'] }), JSON.stringify(counts));
 
 // Include raw node connectivity when the complete road, bridge and street layers are present.
-if (['roads', 'bridges', 'streets'].every(name => fs.existsSync(path.join(CACHE, name + '.json')))) {
+if (!landOnly && ['roads', 'bridges', 'streets'].every(name => fs.existsSync(path.join(CACHE, name + '.json')))) {
   await import('./topology.mjs');
 }

@@ -14,7 +14,8 @@ import { Tiles } from './batch.js';
 import { GROUND, WATER_Y, CW_IN, PARAPET } from './data.js';
 import { OpenLane, polyPoints } from './lanes.js';
 import { decodeLinks, LinkIndex } from './links.js';
-import { roadNetwork, sharesRoadNode } from './network.js';
+import { roadFrame, roadNetwork, sharesRoadNode } from './network.js';
+import { mappedTrack, trainPose } from './jp-rail.js';
 import * as RX from './road-look.js';   // [rx-road]
 import { buildHighwaySigns } from './highway-signs.js';   // [rx-road]
 
@@ -140,7 +141,7 @@ function obox(B, x, z, tx, tz, ha, hc, y0, y1, col, taperBottom = 1) {
 }
 
 // =====================================================================
-export function buildRealBridges({ osm, index, cws, terrain, land, quality = {}, concMat, onNight, streets }) {
+export function buildRealBridges({ osm, index, cws, terrain, land, quality = {}, concMat, onNight, streets, wet }) {
   const T = new Tiles(500);
   const tAt = (x, z) => terrain.at(x, z);
   const lamps = [];                       // { x, y, z, nx, nz } arm toward (nx, nz)
@@ -177,7 +178,7 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
     for (const [x, z] of p) if (overGP(x, z, 0)) { crossS = ebS(x, z); break; }
     if (ch.layer >= 2 && len > 1200 && crossS !== null) kind = crossS < 4000 ? 'jp' : 'gs';
     else if (/atal|AIIMS–Digha/i.test(ch.name)) kind = 'atal';
-    const d = { p, kind, name: ch.name, layer: ch.layer, lanes: ch.lanes, oneway: ch.oneway, open, members: ch.members, ids:ch.ids, nodes:ch.nodes, grade:ch.grade, br: 1, ow: ch.oneway ? 1 : 0, id: 'osm-bridge-' + ch.members.join('-') };
+    const d = { p, kind, name: ch.name, layer: ch.layer, lanes: ch.lanes, oneway: ch.oneway, open, members: ch.members, ids:ch.ids, nodes:ch.nodes, ends:ch.ends, grade:ch.grade, br: 1, ow: ch.oneway ? 1 : 0, id: 'osm-bridge-' + ch.members.join('-') };
     d.hwV = Math.max(1, ch.lanes) * 1.75 + (ch.oneway ? 1.0 : 1.5);
     decks.push(d);
   }
@@ -249,10 +250,12 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   };
   const links=decodeLinks(osm.road.links||[],tAt,bridgeHeight,mainHeight);
   const linkIndex=new LinkIndex([...links,...decks]);
+  const embankmentEnds = new Set(links.filter(link => link.embankment)
+    .flatMap(link => [link.nodeIds[0], link.nodeIds.at(-1)]));
   const network=roadNetwork(index,linkIndex,streets,tAt);
 
   // ---------------------------------------------------------------- materials
-  const deckMat = RX.asphaltLook({ mode: 'deck', low: quality.low });   // [rx-road] markings drawn in the shader from uv + vertex colour
+  const deckMat = RX.asphaltLook({ mode: 'deck', wet, low: quality.low });   // [rx-road] markings drawn in the shader from uv + vertex colour
   const steelMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.45 }), A.tex.concrete, 4, { k: 0.18, wall: true });
   const cAsph = new THREE.Color(0x1d1d1e), cWhite = new THREE.Color(0xd8d6cf), cYel = new THREE.Color(0xd9b545);
   const cBar = new THREE.Color(0xc9c4b8), cSlab = new THREE.Color(0xb4afa4), cGird = new THREE.Color(0xa9a397), cPier = new THREE.Color(0xa29c90), cDark = new THREE.Color(0x8a857b), cFoot = new THREE.Color(0x837d70);
@@ -277,7 +280,8 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
 
   // ---------------------------------------------------------------- deck sweep
   const barGap = (d,s,side) => {
-    if((s<5&&d.endConnected[0])||(d.len-s<5&&d.endConnected[1]))return true;
+    if ((s < 5 && d.endConnected[0] && !embankmentEnds.has(d.ends[0]))
+      || (d.len - s < 5 && d.endConnected[1] && !embankmentEnds.has(d.ends[1]))) return true;
     const q=pointAt(d,s), x=q.x-q.tz*side*d.hwV,z=q.z+q.tx*side*d.hwV;
     return linkIndex.levelAt(x,z,q.y,-.1,d,.55,l=>sharesRoadNode(l,d));
   };
@@ -358,16 +362,24 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
   }
 
   // ---------------------------------------------------------------- J.P. Setu: steel truss + railway
-  const rail = { x: [], z: [], y: [], n: 0 };
+  const rail = { tracks: [], length: 0 };
   let trainGroup = null;
   if (jp) {
     const cr = (() => { for (let i = 0; i < jp.p.length; i++) if (overGP(jp.p[i][0], jp.p[i][1], 0)) return jp.s[i]; return 600; })();
     jp.crossS = cr;
-    const SPAN = 123, X0 = cr + 26, NSP = Math.floor((jp.len - X0) / SPAN), X1 = X0 + NSP * SPAN;
+    const YT = JP_H - 0.9, YB = YT - 9.6, RAIL_Y = YB + 0.55, HT = 5.15;
+    const mapped = osm.jpRail?.map(ways => mappedTrack(ways, tAt, RAIL_Y, land.x1 - 35)).filter(Boolean) || [];
+    const crossing = mapped[0];
+    const locate = (distance) => {
+      const p = trainPose(crossing, distance);
+      return deckNearest(jp, p.x, p.z).s;
+    };
+    const X0 = crossing ? locate(crossing.trussStart) : cr + 26;
+    const X1 = crossing ? locate(crossing.trussEnd) : X0 + Math.floor((jp.len - X0) / 123) * 123;
+    const NSP = Math.max(1, Math.round((X1 - X0) / 123)), SPAN = (X1 - X0) / NSP;
     jp.truss = [X0, X1];
-    sweep(jp);
-    const YT = JP_H - 0.9, YB = YT - 9.6, RAIL_Y = YB + 0.55, HT = 4.9;
     jp.railY = RAIL_Y;
+    sweep(jp);
     for (let k = 0; k < NSP; k++) {
       const qa = pointAt(jp, X0 + k * SPAN + 0.6), qb = pointAt(jp, X0 + (k + 1) * SPAN - 0.6);
       const S = T.get((qa.x + qb.x) / 2, (qa.z + qb.z) / 2, 'steel');
@@ -392,11 +404,9 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
         if (i < P && i % 2 === 0) { beam(S, pt(t, -HT + 0.3, RAIL_Y + 6.2), pt(t, 0.2, RAIL_Y + 6.2), 0.12, cSteelGS); beam(S, pt(t, 0, RAIL_Y + 5.2), pt(t, 0, RAIL_Y + 6.2), 0.08, cSteelGS); }
       }
       // rail deck plate, rails, inspection walkway, contact + catenary wires
-      S.quad(pt(0, -3.3, YB + 0.42), pt(0, 3.3, YB + 0.42), pt(Ls, 3.3, YB + 0.42), pt(Ls, -3.3, YB + 0.42), UP, null, cPlate);
-      S.quad(pt(0, -3.3, YB + 0.05), pt(Ls, -3.3, YB + 0.05), pt(Ls, 3.3, YB + 0.05), pt(0, 3.3, YB + 0.05), DOWN, null, cPlate);
-      for (const r of [-0.76, 0.76]) beam(S, pt(0, r, RAIL_Y), pt(Ls, r, RAIL_Y), 0.1, cRail, 0.16);
-      beam(S, pt(0, 0, RAIL_Y + 5.2), pt(Ls, 0, RAIL_Y + 5.2), 0.04, cWire);
-      beam(S, pt(0, 0, RAIL_Y + 6.1), pt(Ls, 0, RAIL_Y + 6.1), 0.04, cWire);
+      S.quad(pt(0, -4.7, YB + 0.42), pt(0, 4.7, YB + 0.42), pt(Ls, 4.7, YB + 0.42), pt(Ls, -4.7, YB + 0.42), UP, null, cPlate);
+      S.quad(pt(0, -4.7, YB + 0.05), pt(Ls, -4.7, YB + 0.05), pt(Ls, 4.7, YB + 0.05), pt(0, 4.7, YB + 0.05), DOWN, null, cPlate);
+      if (!crossing) for (const r of [-0.838, 0.838]) beam(S, pt(0, r, RAIL_Y), pt(Ls, r, RAIL_Y), 0.1, cRail, 0.16);
     }
     // twin-column piers on well foundations at every truss support
     for (let k = 0; k <= NSP; k++) {
@@ -407,42 +417,64 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
       obox(C, q.x, q.z, q.tx, q.tz, 1.8, 6.2, top, top + 1.6, cPier);
       if (water(q.x, q.z)) obox(C, q.x, q.z, q.tx, q.tz, 3.6, 7.6, WATER_Y - 1.5, WATER_Y + 1.0, cFoot);
     }
-    // rail: the Digha rail viaduct (OSM) -> straight onto the truss at the crossing -> along the truss
-    const rb = osm.bridges.filter((b) => b.k === 'rail').map((b) => poly(b.p));
-    const q0 = pointAt(jp, cr);
-    // the rail approach bridge whose end is nearest the crossing, oriented to end there
-    let app = null, ad = 1500;
-    for (const p of rb) for (const rev of [false, true]) {
-      const pp = rev ? p.slice().reverse() : p, e = pp.at(-1), dd = Math.hypot(e[0] - q0.x, e[1] - q0.z);
-      const along = (q0.x - e[0]) * q0.tx + (q0.z - e[1]) * q0.tz;
-      if (dd < ad && along > 50 && cumul(pp).at(-1) > 600) { ad = dd; app = pp; }
-    }
-    const rp = [];
-    if (app) rp.push(...resample(app, 4));
-    const t0 = pointAt(jp, cr - 60);
-    rp.push([t0.x, t0.z]);
-    for (let s = cr; s <= X1 + 0.1; s += 4) { const q = pointAt(jp, s); rp.push([q.x, q.z]); }
-    const rr = resample(rp, 2), rs = cumul(rr), sJoin = rs.at(-1) - (X1 - cr) - 40, g0 = tAt(rr[0][0], rr[0][1]) + 1.2;
-    for (let i = 0; i < rr.length; i++) { rail.x.push(rr[i][0]); rail.z.push(rr[i][1]); rail.y.push(rs[i] >= sJoin ? RAIL_Y : g0 + (RAIL_Y - g0) * smooth(rs[i] / sJoin)); }
-    rail.n = rr.length;
-    // rail approach viaduct (box deck, rails, side walls, piers)
-    for (let i = 0; i + 3 < rail.n && rs[i] < sJoin + 20; i += 3) {
-      const j = i + 3, ax = rail.x[i], az = rail.z[i], bx = rail.x[j], bz = rail.z[j], Ls = Math.hypot(bx - ax, bz - az) || 1, lx = -(bz - az) / Ls, lz = (bx - ax) / Ls;
-      const ya = rail.y[i], yb = rail.y[j], C = T.get(ax, az, 'conc');
-      const P = (x, z, u, y) => [x + lx * u, y, z + lz * u];
-      C.quad(P(ax, az, -3.2, ya - 0.2), P(ax, az, 3.2, ya - 0.2), P(bx, bz, 3.2, yb - 0.2), P(bx, bz, -3.2, yb - 0.2), UP, null, cSlab);
-      for (const sg of [-1, 1]) {
-        C.quad(P(ax, az, sg * 3.2, ya + 0.9), P(bx, bz, sg * 3.2, yb + 0.9), P(bx, bz, sg * 3.2, yb - 1.3), P(ax, az, sg * 3.2, ya - 1.3), [lx * sg, 0, lz * sg], null, cGird);
-        C.quad(P(ax, az, sg * 3.0, ya + 0.9), P(bx, bz, sg * 3.0, yb + 0.9), P(bx, bz, sg * 3.2, yb + 0.9), P(ax, az, sg * 3.2, ya + 0.9), UP, null, cBar);
+    rail.tracks = mapped;
+    rail.length = crossing?.length || 0;
+    const ballast = new THREE.Color(0x666051);
+    for (const track of rail.tracks) {
+      const { points, heights, distance, kinds } = track;
+      const frames = roadFrame(points);
+      const at = (i, offset, y) => [points[i][0] + frames[i][0] * offset,
+        heights[i] + y, points[i][1] + frames[i][1] * offset];
+      let nextPier = 18, nextWire = 0;
+      for (let i = 0; i < kinds.length; i++) {
+        const j = i + 1, [ax, az] = points[i], [bx, bz] = points[j];
+        const length = distance[j] - distance[i], s = distance[i], kind = kinds[i];
+        const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
+        const S = T.get(mx, mz, 'steel'), C = T.get(mx, mz, 'conc');
+        const ga = tAt(ax, az), gb = tAt(bx, bz), clearance = heights[i] - ga;
+        const elevated = kind === 'viaduct';
+        if (kind !== 'truss') {
+          const hw = 1.98, bottom = elevated ? -1.28 : -0.18;
+          const canFill = !elevated && clearance > 0.45 &&
+            network.check(mx, mz, hw + 0.7, (ga + gb) * 0.5, (heights[i] + heights[j]) * 0.5 - 0.2);
+          C.quad(at(i, -hw, -0.16), at(i, hw, -0.16), at(j, hw, -0.16), at(j, -hw, -0.16),
+            UP, null, elevated ? cSlab : ballast);
+          for (const side of [-1, 1]) {
+            const top = elevated ? 0.64 : -0.15;
+            const foot = (k, ground) => at(k, side * (hw + (canFill ? Math.min(8, 1.5 * (heights[k] - ground)) : 0)),
+              canFill ? ground - heights[k] - 0.15 : bottom);
+            C.quad(at(i, side * hw, top), at(j, side * hw, top), foot(j, gb), foot(i, ga),
+              [frames[i][0] * side, 0, frames[i][1] * side], null, elevated ? cGird : ballast);
+            if (elevated) C.quad(at(i, side * hw, top), at(j, side * hw, top),
+              at(j, side * (hw - 0.16), top), at(i, side * (hw - 0.16), top), UP, null, cBar);
+          }
+          if (elevated) {
+            C.quad(at(i, -hw, bottom), at(i, hw, bottom), at(j, hw, bottom), at(j, -hw, bottom), DOWN, null, cDark);
+            if (s >= nextPier && clearance > 2.6) {
+              nextPier = s + 28;
+              if (network.support(ax, az, 1.55, ga - 0.4, heights[i] + bottom)) {
+                obox(C, ax, az, (bx - ax) / length, (bz - az) / length, 0.75, 1.3, ga - 0.4, heights[i] + bottom, cPier);
+              }
+            }
+          }
+        }
+        for (const offset of [-0.838, 0.838]) beam(S, at(i, offset, 0), at(j, offset, 0), 0.09, cRail, 0.15);
+        beam(S, at(i, 0, 5.2), at(j, 0, 5.2), 0.035, cWire);
+        if (kind !== 'truss' && s >= nextWire) {
+          nextWire = s + 40;
+          const q = at(i, 1.78, 0);
+          if (network.check(q[0], q[2], 0.15, q[1], q[1] + 6.15)) {
+            beam(S, q, at(i, 1.78, 6.1), 0.17, cSteelGS);
+            beam(S, at(i, 1.78, 6.1), at(i, 0, 5.5), 0.08, cSteelGS);
+          }
+        }
       }
-      C.quad(P(ax, az, -3.2, ya - 1.3), P(ax, az, 3.2, ya - 1.3), P(bx, bz, 3.2, yb - 1.3), P(bx, bz, -3.2, yb - 1.3), DOWN, null, cDark);
-      const S = T.get(ax, az, 'steel');
-      for (const r of [-0.76, 0.76]) beam(S, P(ax, az, r, ya), P(bx, bz, r, yb), 0.1, cRail, 0.16);
-      const g = tAt(ax, az);
-      if ((i / 3) % 5 === 0 && ya - 1.3 - g > 1.5 && network.support(ax,az,2.5,g-.4,ya-1.3)) obox(C, ax, az, (bx - ax) / Ls, (bz - az) / Ls, 0.8, 2.3, g - 0.4, ya - 1.3, cPier);
     }
-    // the train (WAP-7 style loco + LHB coaches), back and forth over the bridge
-    const tr = buildTrain(rail, onNight); ticks.push(tr.tick); trainGroup = tr.group;
+    if (rail.tracks.length) {
+      const train = buildTrain(rail.tracks, onNight);
+      ticks.push(train.tick); trainGroup = train.group;
+    }
+
   }
 
   // ---------------------------------------------------------------- Mahatma Gandhi Setu: through trusses over the river
@@ -499,11 +531,10 @@ export function buildRealBridges({ osm, index, cws, terrain, land, quality = {},
 
   // ---------------------------------------------------------------- rail bridges that are not part of J.P. Setu (visual)
   {
-    const jpNear = (x, z) => jp && deckNearest(jp, x, z).d < 30;
+    const jpRailIds = new Set(rail.tracks.flatMap(track => track.ids));
     for (const b of osm.bridges) {
-      if (b.k !== 'rail') continue;
+      if (b.k !== 'rail' || jpRailIds.has(b.id)) continue;
       const p = resample(poly(b.p), 6);
-      if (p.some(([x, z]) => jpNear(x, z) || (rail.n && Math.hypot(x - rail.x[0], z - rail.z[0]) < 20))) continue;
       const crosses = p.some(([x, z]) => overGP(x, z, 0));
       for (let i = 0; i + 1 < p.length; i++) {
         const [ax, az] = p[i], [bx, bz] = p[i + 1], Lg = Math.hypot(bx - ax, bz - az); if (Lg < 1 || !inMap(ax, az)) continue;
@@ -607,8 +638,9 @@ function mergeGeo(list) {
 }
 
 // ---------------------------------------------------------------- the train
-function buildTrain(rail, onNight) {
+function buildTrain(tracks, onNight) {
   const group = new THREE.Group();
+  group.name = 'J.P. Setu passenger train';
   const mkTex = (draw, w = 1024, h = 128) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; };
   const coachSide = (lit) => (g, w, h) => {
     g.fillStyle = lit ? '#000' : '#8a1f1f'; g.fillRect(0, 0, w, h);
@@ -635,23 +667,40 @@ function buildTrain(rail, onNight) {
   const locoB = new THREE.InstancedMesh(body(LL), lMat, 1), locoR = new THREE.InstancedMesh(roof(LL), fMat, 1), locoU = new THREE.InstancedMesh(bogie(LL), under, 1);
   const all = [coachB, coachR, coachU, locoB, locoR, locoU];
   for (const m of all) { m.frustumCulled = false; m.castShadow = true; group.add(m); }
-  const st = { s: rail.n * 0.4, dir: 1, wait: 0 }, SP = 22 / 2, TRAIN = (LL + NC * (CL + GAP)) / 2, o = new THREE.Object3D();   // rail samples are 2 m apart
-  const at2 = (s, dir) => {
-    const u = clamp(dir > 0 ? s : rail.n - 1 - s, 0, rail.n - 2), i = Math.floor(u), t = u - i;
-    const x = rail.x[i] + (rail.x[i + 1] - rail.x[i]) * t, z = rail.z[i] + (rail.z[i + 1] - rail.z[i]) * t, y = rail.y[i] + (rail.y[i + 1] - rail.y[i]) * t;
-    const j = Math.min(rail.n - 1, i + 3), h = Math.max(0, i - 3);
-    let yaw = Math.atan2(rail.x[j] - rail.x[h], rail.z[j] - rail.z[h]); if (dir < 0) yaw += Math.PI;
-    const pitch = Math.atan2(rail.y[j] - rail.y[h], 12) * (dir > 0 ? -1 : 1);
-    return { x, y, z, yaw, pitch };
+  const state = { route: 0, forward: true, head: tracks[0].trussStart + 260, wait: 0 };
+  const transform = new THREE.Object3D(), pose = {};
+  const wholeTrain = LL + NC * (CL + GAP);
+  const put = (meshes, index, offset, length) => {
+    const track = tracks[state.route], center = state.head - offset;
+    if (center - length / 2 < 0 || center + length / 2 > track.length) return false;
+    const forward = state.forward;
+    trainPose(track, forward ? center : track.length - center, pose);
+    transform.position.set(pose.x, pose.y + 0.08, pose.z);
+    transform.rotation.set(forward ? pose.pitch : -pose.pitch, pose.yaw + (forward ? 0 : Math.PI), 0, 'YXZ');
+    transform.updateMatrix();
+    for (const mesh of meshes) mesh.setMatrixAt(index, transform.matrix);
+    return true;
   };
-  const put = (im, i, p) => { o.position.set(p.x, p.y + 0.08, p.z); o.rotation.set(p.pitch, p.yaw, 0, 'YXZ'); o.updateMatrix(); im.setMatrixAt(i, o.matrix); };
+  const cab = [locoB, locoR, locoU], coaches = [coachB, coachR, coachU];
   const tick = (t, dt) => {
-    if (st.wait > 0) { st.wait -= dt; return; }
-    st.s += SP * dt;
-    if (st.s > rail.n + TRAIN) { st.s = 0; st.dir = -st.dir; st.wait = 20 + Math.random() * 25; }
-    const head = at2(st.s - LL / 4, st.dir); put(locoB, 0, head); put(locoR, 0, head); put(locoU, 0, head);
-    for (let i = 0; i < NC; i++) { const p = at2(st.s - (LL + GAP) / 2 - (i + 0.5) * (CL + GAP) / 2, st.dir); put(coachB, i, p); put(coachR, i, p); put(coachU, i, p); }
-    for (const m of all) m.instanceMatrix.needsUpdate = true;
+    if (state.wait > 0) { state.wait -= dt; return; }
+    state.head += 22 * dt;
+    if (state.head > tracks[state.route].length + wholeTrain) {
+      state.route = (state.route + 1) % tracks.length;
+      state.forward = !state.forward;
+      state.head = 0;
+      state.wait = 20 + Math.random() * 25;
+    }
+    const locoCount = Number(put(cab, 0, LL / 2, LL));
+    let coachCount = 0;
+    for (let i = 0; i < NC; i++) {
+      const offset = LL + GAP + CL / 2 + i * (CL + GAP);
+      if (put(coaches, coachCount, offset, CL)) coachCount++;
+    }
+    for (const mesh of cab) mesh.count = locoCount;
+    for (const mesh of coaches) mesh.count = coachCount;
+    for (const mesh of all) if (mesh.count) mesh.instanceMatrix.needsUpdate = true;
   };
+  tick(0, 0);
   return { group, tick };
 }

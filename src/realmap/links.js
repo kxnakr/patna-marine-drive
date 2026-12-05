@@ -1,6 +1,6 @@
 // The same mapped link graph supplies the mesh, height queries and junction boundaries.
 import * as THREE from 'three';
-import { roadFrame } from './network.js';
+import { roadFrame, STREET_WIDTHS } from './network.js';
 
 const blend=(a,b,t)=>a+(b-a)*t;
 const pair=flat=>Array.from({length:flat.length/2},(_,i)=>[flat[i*2],flat[i*2+1]]);
@@ -25,7 +25,9 @@ export function decodeLinks(records, terrainAt, bridgeHeight, mainHeight) {
       const y=type==='main'?mainHeight(x,z):type==='bridge'?bridgeHeight(x,z,r.nodes[i]):terrainAt(x,z);
       if(Number.isFinite(y)&&rank>n.rank) { n.fixed=y;n.rank=rank; }
     }
-    const hw=Math.max(1,r.lanes)*1.75+.75;
+    const laneWidth = Math.max(1, r.lanes) * 1.75 + 0.75;
+    const surfaceWidth = r.embankment ? 0 : (STREET_WIDTHS[r.streetClass] || 0) / 2;
+    const hw = Math.max(laneWidth, surfaceWidth);
     return {...r,p,s,hw,nodes,nodeIds:r.nodes||[],junctionNodes:new Set(r.nodes),joins,mainConnection:joins.some(([,type])=>type==='main')};
   });
 
@@ -172,6 +174,8 @@ export function buildLinks(links, tiles, terrainAt, network, islands) {
     const frames = roadFrame(l.p), hw = l.hw, last = l.p.length - 1;
     const p = (i, u, y) => [l.p[i][0] + frames[i][0] * u, y, l.p[i][1] + frames[i][1] * u];
     const asphaltHeight = 0.008 + (l.id % 139) * 0.00005;
+    const marked = l.embankment || l.marked;
+    const laneData = marked ? new THREE.Color(hw / 16, l.ow ? 0 : 1, l.lanes / 8) : asphalt;
     for (const i of [0, last]) {
       const id = l.nodeIds[i];
       if (id == null || !l.endConnected[Number(i === last)]) continue;
@@ -185,8 +189,9 @@ export function buildLinks(links, tiles, terrainAt, network, islands) {
       if (length < 0.08) continue;
       const y0 = l.y[i] + asphaltHeight, y1 = l.y[j] + asphaltHeight;
       const [ax, az] = l.p[i], [bx, bz] = l.p[j], mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
-      tiles.get(mx, mz, 'link').quad(p(i, -hw, y0), p(i, hw, y0), p(j, hw, y1), p(j, -hw, y1),
-        [0, 1, 0], null, asphalt);
+      const uv = marked ? [[-hw, l.s[i]], [hw, l.s[i]], [hw, l.s[j]], [-hw, l.s[j]]] : null;
+      tiles.get(mx, mz, marked ? 'marked' : 'link').quad(p(i, -hw, y0), p(i, hw, y0), p(j, hw, y1), p(j, -hw, y1),
+        [0, 1, 0], uv, laneData);
       const steps = Math.ceil(length / 4);
       for (let k = 0; k < steps; k++) {
         const f0 = k / steps, f1 = (k + 1) / steps, mid = (f0 + f1) * 0.5;
@@ -200,7 +205,7 @@ export function buildLinks(links, tiles, terrainAt, network, islands) {
         const at = (u, f, height) => [blend(ax + frames[i][0] * u, bx + frames[j][0] * u, f),
           height, blend(az + frames[i][1] * u, bz + frames[j][1] * u, f)];
         const h0 = blend(y0, y1, f0), h1 = blend(y0, y1, f1), s = l.s[i] + mid * length;
-        const mouth = (l.endConnected[0] && s < 5) || (l.endConnected[1] && l.s[last] - s < 5);
+        const mouth = !l.embankment && ((l.endConnected[0] && s < 5) || (l.endConnected[1] && l.s[last] - s < 5));
         for (const side of [-1, 1]) {
           const edge = hw * side;
           const ex = blend(frames[i][0], frames[j][0], mid) * side;

@@ -103,6 +103,9 @@ export function runEngineChecks(win, scenario) {
     notes.push('Real-map pedestrian obstacles, stacked road levels, and traffic route bounds');
   } else if (scenario === 'simulation-junction') {
     const { bridges } = world;
+    assert(!bridges.decks.some(deck => deck.ids.some(id => [315616230, 477642226, 1195991823].includes(id))),
+      'An ordinary street was built as a flyover');
+    assert(bridges.links.filter(link => link.streetKey).length >= 2, 'The junction and street layers did not deduplicate');
     const overpass = bridges.gsList[0];
     assert(overpass, 'Gandhi Setu is absent');
     const i = overpass.p.findIndex(([x, z], i) => overpass.y[i] > 6 && world.deckAt(x, z) === 0);
@@ -127,6 +130,39 @@ export function runEngineChecks(win, scenario) {
     }
     assert(bridges.network.blocked.length > 0, 'Support clearance did not run');
     notes.push('Separate deck levels, two connected ramp profiles, and support clearance');
+  } else if (scenario === 'simulation-rail') {
+    const { rail, jp } = world.bridges;
+    assert(rail.tracks.length === 2, 'J.P. Setu is missing a mapped track');
+    assert(jp.truss[1] - jp.truss[0] > 4400, 'The road truss stops before the north rail landing');
+    for (const track of rail.tracks) {
+      assert(track.trussEnd - track.trussStart > 4500, 'A rail alignment ends before the north landing');
+      assert(track.points[0][0] < 3000 && track.points.at(-1)[0] > 7400, 'A rail approach was cut off');
+      for (let i = 1; i < track.points.length; i++) {
+        const length = track.distance[i] - track.distance[i - 1];
+        const maxSpacing = track.kinds[i - 1] === 'truss' ? 16.01 : 4.01;
+        assert(length > 0 && length <= maxSpacing, 'A rail alignment has a gap or repeated sample');
+        assert(Math.abs(track.heights[i] - track.heights[i - 1]) <= length * 0.0451, 'Rail grade changes abruptly');
+      }
+    }
+    const train = g.scene.getObjectByName('J.P. Setu passenger train');
+    assert(train?.children.every(mesh => mesh.count > 0), 'The complete train was not initialized');
+    const loco = train.children.find(mesh => mesh.count === 1);
+    const from = loco.instanceMatrix.array[12];
+    step(90);
+    assert(Math.abs(loco.instanceMatrix.array[12] - from) > 12, 'The train did not advance along the rail');
+    const interval = 7;
+    for (let i = 0; i < 80; i++) world.bridges.update(i * interval, interval);
+    for (const mesh of train.children) {
+      const positions = new Set();
+      for (let i = 0; i < mesh.count; i++) {
+        const matrix = mesh.instanceMatrix.array.slice(i * 16, i * 16 + 16);
+        assert(matrix.every(Number.isFinite), 'The train wrote an invalid instance transform');
+        const at = matrix.slice(12, 15).join(',');
+        assert(!positions.has(at), 'Coaches stacked up at a route end');
+        positions.add(at);
+      }
+    }
+    notes.push('Both tracks, continuous approaches, full crossing, moving train, and coach cleanup');
   } else if (scenario === 'simulation-police') {
     const police = g.police;
     assert(police, 'Police system is absent in compact mode');

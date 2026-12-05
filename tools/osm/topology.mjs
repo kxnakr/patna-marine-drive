@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const assets = fileURLToPath(new URL('../../assets/osm/', import.meta.url));
-const cache = process.argv[2] ? resolve(process.argv[2]) : fileURLToPath(new URL('./cache/', import.meta.url));
+const cache = resolve(process.argv[2] || process.env.PATNA_OSM_CACHE || fileURLToPath(new URL('./cache/', import.meta.url)));
 const raw = name => JSON.parse(readFileSync(resolve(cache,name+'.json'),'utf8')).elements;
 const read = name => JSON.parse(readFileSync(resolve(assets,name+'.json'),'utf8'));
 const write = (name,doc) => writeFileSync(resolve(assets,name+'.json'),JSON.stringify(doc)+'\n');
@@ -55,6 +55,7 @@ for(const w of roads) {
   }
   if(on>length(p)*.86) routeEdge.add(w.id);
 }
+const isBridge = w => w.tags.bridge && w.tags.bridge !== 'no';
 const bridgeWays=new Map();
 for(const rec of bridgeDoc.bridges.filter(d=>!d.added)){
   const a=rec.p.slice(0,2),b=rec.p.slice(-2);
@@ -63,13 +64,29 @@ for(const rec of bridgeDoc.bridges.filter(d=>!d.added)){
     const pa=project(w.geometry[0]),pb=project(w.geometry.at(-1));
     return Math.hypot(pa[0]-a[0],pa[1]-a[1])<1&&Math.hypot(pb[0]-b[0],pb[1]-b[1])<1;
   });
-  if(source)bridgeWays.set(source.id,{...rec,id:source.id});
+  if (source && isBridge(source)) bridgeWays.set(source.id,{...rec,id:source.id});
 }
+
+// Digha–Sonpur's two rails run over separate approach ways before reaching
+// the long crossing. Keep the through alignment even where OSM has no bridge tag.
+const jpRailWays = [
+  [1459741921, 395991040, 395991042, 97952992, 966783397],
+  [97953620, 1272616217, 1272616216, 1272616214, 1272616215],
+];
+const jpRail = jpRailWays.map(ids => ids.map((id, index) => {
+  const way = ways.get(id);
+  if (!way) return null;
+  return { id, kind: index === 3 ? 'truss' : isBridge(way) ? 'viaduct' : 'ground',
+    nodes: way.nodes, p: points(way).flat() };
+})).filter(track => track.every(Boolean));
 
 const linkIds=new Set([...road.links.map(l=>l.id),
   // Missing links between shared OSM nodes at JP Setu, Patli Path and Didarganj.
   1541265343,1222478356,1013473994,1290835644,1289812386,1298969092,
   863270511,863270512,863270513,1013473990,1013473993,1352814710,1537945137]);
+for (const w of ways.values()) {
+  if (w.tags.embankment === 'yes' && /Atal Path Flyover/i.test(w.tags.name || '') && !isBridge(w)) linkIds.add(w.id);
+}
 const linkCandidates=[...linkIds].map(id=>ways.get(id)).filter(Boolean);
 const duplicates=new Map();
 // The approaches also map individual lanes between the same pair of merge nodes.
@@ -89,15 +106,16 @@ for(const w of linkCandidates.sort((a,b)=>a.id-b.id)){
 const linkSet=new Set(links.map(w=>w.id));
 const isStreet=w=>/^(trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|pedestrian)(_link)?$/.test(w.tags.highway||'');
 const endpointKey = (a, b) => [a.join(','), b.join(',')].sort().join('/');
-const renderedBridges = new Set();
-for (const [, bridge, flat] of read('streets').s) {
-  if (!bridge) continue;
+const streetSources = new Map(), renderedBridges = new Set();
+for (const [cls, bridge, flat] of read('streets').s) {
   let x = 0, z = 0;
   for (let i = 0; i < flat.length; i += 2) { x += flat[i]; z += flat[i + 1]; }
-  renderedBridges.add(endpointKey(flat.slice(0, 2), [x, z]));
+  const key = endpointKey(flat.slice(0, 2), [x, z]);
+  if (bridge) renderedBridges.add(key);
+  else streetSources.set(key, cls);
 }
 for(const w of streets) {
-  if(!ways.has(w.id)||bridgeWays.has(w.id)||linkSet.has(w.id)||!w.tags.bridge||!isStreet(w))continue;
+  if(!ways.has(w.id)||bridgeWays.has(w.id)||linkSet.has(w.id)||!isBridge(w)||!isStreet(w))continue;
   const p=points(w);
   const key = endpointKey(p[0].map(v => Math.round(v * 10)), p.at(-1).map(v => Math.round(v * 10)));
   if(!renderedBridges.has(key)&&!p.some(q=>fromMain(q,180)<180))continue;
@@ -107,11 +125,11 @@ for(const w of streets) {
 // The bridge query does not include the named Kacchi Dargah carriageways. Their ways
 // and ramp junction nodes are in the motorway export.
 for (const w of roads) {
-  if (!ways.has(w.id) || bridgeWays.has(w.id) || !w.tags.bridge || !/Kacchi Dargah/i.test(w.tags.name || '')) continue;
+  if (!ways.has(w.id) || bridgeWays.has(w.id) || !isBridge(w) || !/Kacchi Dargah/i.test(w.tags.name || '')) continue;
   bridgeWays.set(w.id, { id: w.id, n: w.tags.name, k: 'road', lanes: +(w.tags.lanes || 2),
     oneway: +(w.tags.oneway === 'yes'), p: points(w).flat(), added: true });
 }
-const ground=n=>(neighbors.get(n)||[]).some(w=>isStreet(w)&&!w.tags.bridge&&!w.tags.tunnel&&!linkSet.has(w.id));
+const ground=n=>(neighbors.get(n)||[]).some(w=>isStreet(w)&&!isBridge(w)&&!w.tags.tunnel&&!linkSet.has(w.id));
 const bridgeNodes=new Set();
 for(const [id,rec] of bridgeWays){
   const w=ways.get(id);
@@ -131,7 +149,12 @@ road.links=links.map(w=>{
   // Carry the mainline lane count through its short, untagged Didarganj approaches.
   const mainApproach = w.id === 1393755917 || w.id === 1393755918;
   const lanes = +(t.lanes || (mainApproach || t.oneway !== 'yes' ? 2 : 1));
-  return {id:w.id,n:t.name||'',br:+Boolean(t.bridge),layer:+(t.layer||0),ow:+(t.oneway==='yes'),lanes,p:p.flat(),nodes:w.nodes,joins};
+  const embankment = t.embankment === 'yes';
+  const key = endpointKey(p[0].map(v => Math.round(v * 10)), p.at(-1).map(v => Math.round(v * 10)));
+  const streetClass = streetSources.get(key);
+  return {id:w.id,n:t.name||'',br:+Boolean(isBridge(w)),layer:+(t.layer||0),ow:+(t.oneway==='yes'),lanes,
+    p:p.flat(),nodes:w.nodes,joins,...(embankment ? { embankment } : {}),
+    ...(mainApproach ? { marked: true } : {}), ...(streetClass === undefined ? {} : { streetKey: key, streetClass })};
 });
 // Reconnect the last resampled points to their exact mapped junctions, recovering
 // the final fraction of the 4 m sampling interval.
@@ -147,6 +170,7 @@ for (const [c, end, node] of [[road.eb, 0, 9350332013], [road.eb, -1, 1181737789
 road.topology=1;
 bridgeDoc.bridges=[...bridgeWays.values()];
 bridgeDoc.topology=1;
+if (jpRail.length === jpRailWays.length) bridgeDoc.jpRail = jpRail;
 write('road',road);
 write('bridges',bridgeDoc);
 console.log(road.links.length,'junction ways;',bridgeDoc.bridges.length,'bridge ways;',main.size,'mainline OSM nodes');
