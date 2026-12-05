@@ -115,14 +115,35 @@ if (!REAL) buildDiara(scene, world);
 const LAMP_N = quality.ultra ? 5 : quality.low ? 1 : quality.high ? 3 : 2, lampLights = [];
 // rx-light: ~3000 K street LED, warm but not sodium-orange
 for (let i = 0; i < LAMP_N; i++) { const l = new THREE.PointLight(0xffd6a8, 0, 34, 1.4); scene.add(l); lampLights.push(l); }
-function updateLampLights(fx, fz) {
-  const near = world.lampPos.filter((p) => Math.abs(p[2] - fz) < 120)
-    .map((p) => [p, (p[0] - fx) ** 2 + (p[2] - fz) ** 2]).sort((a, b) => a[1] - b[1]);
+// Each light keeps its lamp for as long as that lamp is among the nearest, and fades out before it is
+// handed to another lamp, so pools of light never jump from one pole to the next.
+const lampSlots = lampLights.map(() => ({ lamp: null, gain: 0 })), nearLamps = [], nearLampD = [];
+function updateLampLights(fx, fz, dt) {
+  nearLamps.length = nearLampD.length = 0;
+  if (lampN >= 0.05) for (const p of world.lampPos) {
+    const dz = p[2] - fz; if (dz > 120 || dz < -120) continue;
+    const dx = p[0] - fx; if (dx > 120 || dx < -120) continue;
+    const d = dx * dx + dz * dz;
+    let i = nearLampD.length;
+    if (i === LAMP_N) { if (d >= nearLampD[i - 1]) continue; i--; }
+    while (i > 0 && nearLampD[i - 1] > d) { nearLampD[i] = nearLampD[i - 1]; nearLamps[i] = nearLamps[i - 1]; i--; }
+    nearLampD[i] = d; nearLamps[i] = p;
+  }
+  for (const slot of lampSlots) {
+    const wanted = slot.lamp !== null && nearLamps.includes(slot.lamp);
+    slot.gain = Math.max(0, Math.min(1, slot.gain + (wanted ? dt : -dt) * 3.2));
+    if (!wanted && slot.gain === 0) slot.lamp = null;
+  }
+  for (const lamp of nearLamps) {
+    if (lampSlots.some(slot => slot.lamp === lamp)) continue;
+    const free = lampSlots.find(slot => slot.lamp === null);
+    if (free) free.lamp = lamp;
+  }
   for (let i = 0; i < LAMP_N; i++) {
-    const l = lampLights[i], e = near[i];
-    if (!e || lampN < 0.05) { l.intensity = 0; continue; }
-    l.position.set(e[0][0], e[0][1], e[0][2]);
-    l.intensity = lampN * 55 * e[0][3] * Math.min(1, Math.max(0, 1.4 - Math.sqrt(e[1]) / 80));
+    const l = lampLights[i], slot = lampSlots[i], p = slot.lamp;
+    if (!p) { l.intensity = 0; continue; }
+    l.position.set(p[0], p[1], p[2]);
+    l.intensity = slot.gain * lampN * 55 * p[3] * Math.min(1, Math.max(0, 1.4 - Math.hypot(p[0] - fx, p[2] - fz) / 80));
   }
 }
 const traffic = new Traffic(scene, perLane, quality, world.parked, REAL);
@@ -342,22 +363,30 @@ const v3 = new THREE.Vector3(), look = new THREE.Vector3();
 const shadowX = new THREE.Vector3(), shadowY = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
 const shadowFocus = new THREE.Vector3(), shadowAhead = new THREE.Vector3();
 const ad = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
-const cameraHit = new THREE.Vector3(), cameraAnchor = new THREE.Vector3();
+const cameraHit = new THREE.Vector3(), cameraAnchor = new THREE.Vector3(), cameraPushBox = {};
+const cameraBodies = [], cameraNear = [], cameraBoxes = [], cameraPush = {};
 function easeCameraObstruction(subject, focus, desired, dt) {
   let usable = 1;
   const length = focus.distanceTo(desired);
   const steps = Math.min(18,Math.ceil(length / .65));
   const props = world.near((focus.z+desired.z)/2);
-  const bodies = [...parked, ...traffic.near(focus.x,focus.z,length+2)]
-    .filter(v => v !== subject).map(v => ({ ...vehicleBox(v), top:v.y+v.dims.H, bottom:v.y }));
-  for (let i=2; i<=steps; i++) {
-    const p = cameraHit.lerpVectors(focus,desired,i/steps);
-    const blocks = w => (!Number.isFinite(w.bottom) || p.y >= w.bottom-.18) && circleOBB(p.x,p.z,.22,w,undefined,p.y-.18);
-    if (props.some(w => (w.top ?? 3) > p.y-.18 && blocks(w)) || bodies.some(blocks)) {
-      usable = Math.max(.20,(i-1.6)/steps); break;
+  cameraBodies.length = 0;
+  for (const v of parked) if (v !== subject) cameraBodies.push(v);
+  for (const v of traffic.near(focus.x,focus.z,length+2,cameraNear)) if (v !== subject) cameraBodies.push(v);
+  for (let k=0; k<cameraBodies.length; k++) vehicleBox(cameraBodies[k], cameraBoxes[k] ||= {});
+  scan: for (let i=2; i<=steps; i++) {
+    const p = cameraHit.lerpVectors(focus,desired,i/steps), y = p.y-.18;
+    for (const w of props) {
+      if ((w.top ?? 3) > y && (!Number.isFinite(w.bottom) || p.y >= w.bottom-.18) && circleOBB(p.x,p.z,.22,w,cameraPush,y)) { usable = Math.max(.20,(i-1.6)/steps); break scan; }
+    }
+    for (let k=0; k<cameraBodies.length; k++) {
+      const v = cameraBodies[k];
+      if (y <= v.y+v.dims.H && p.y >= v.y-.18 && circleOBB(p.x,p.z,.22,cameraBoxes[k],cameraPush)) { usable = Math.max(.20,(i-1.6)/steps); break scan; }
     }
   }
-  camS.arm = Math.min(usable, THREE.MathUtils.damp(camS.arm ?? 1,usable,7,dt));
+  // the boom shortens fast but continuously, and lengthens slowly, so a passing lamp post does not make it jump
+  const arm = camS.arm ?? 1;
+  camS.arm = THREE.MathUtils.damp(arm,usable,usable < arm ? 26 : 7,dt);
   desired.lerp(focus,1-camS.arm);
 }
 function updateCamera(dt) {
@@ -429,11 +458,19 @@ function updateCamera(dt) {
     camS.followX = px; camS.followZ = pz;
     camS.pos.lerp(v3, 1 - Math.exp(-dt * (mode === 'car' ? 14 : 10)));
     camera.position.copy(camS.pos);
-    for (const v of [...traffic.near(camS.pos.x, camS.pos.z, 9), ...parked, ...(police?.active ?? [])]) {
-      if (v === tgt || !sameLevel(camera.position.y - 0.18, 0.36, v)) continue;
-      const hit = circleOBB(camera.position.x, camera.position.z, 0.34, vehicleBox(v));
-      if (hit) { camera.position.x += hit.x; camera.position.z += hit.z; }
-    }
+    // keep the lens out of passing bodies; the push is eased so a car brushing past does not jolt the view
+    let pushX = 0, pushZ = 0;
+    const lens = (v) => {
+      if (v === tgt || !sameLevel(camera.position.y - 0.18, 0.36, v)) return;
+      const hit = circleOBB(camera.position.x + pushX, camera.position.z + pushZ, 0.34, vehicleBox(v, cameraPushBox), cameraPush);
+      if (hit) { pushX += hit.x; pushZ += hit.z; }
+    };
+    for (const v of traffic.near(camS.pos.x, camS.pos.z, 9, cameraNear)) lens(v);
+    for (const v of parked) lens(v);
+    if (police) for (const v of police.active) lens(v);
+    const ease = 1 - Math.exp(-dt * 18);
+    camS.pushX = (camS.pushX || 0) + (pushX - (camS.pushX || 0)) * ease; camS.pushZ = (camS.pushZ || 0) + (pushZ - (camS.pushZ || 0)) * ease;
+    camera.position.x += camS.pushX; camera.position.z += camS.pushZ;
     const lead = mode === 'car' && !interaction ? 4 : .48;
     look.set(px+fx*lead, py+(mode==='car'&&!interaction ? 1.1+car.dims.H*.3 : 1.40), pz+fz*lead);
     if (Q.get('interactCam')==='1' && !reducedMotion && interaction?.pv && camS.idle>1.5) {
@@ -616,6 +653,8 @@ function resetCar() {
 
 // ---------- loop ----------
 const inputCache = { up: 0, down: 0, steer: 0, hand: false, mx: 0, mz: 0, run: false, jump: false };
+const sceneCars = [], solidCars = [], obstacles = [], walkerObstacles = [], threats = [], threatPool = [], threatNear = [], ambientNear = [];
+let crashAt = -1, crashPeak = 0;
 let started = false, t = 0, last = performance.now(), hornCd = 0, mapClock = 0;
 let hp = 100, wasted = 0, flash = 0, punchCd = 0, punchAt = 0, punchSide = 1;
 // health bar + hit vignette
@@ -710,19 +749,28 @@ function step(dt, draw = true) {
   once.clear();
 
   // AI first (uses last-frame player positions)
-  const sceneCars = [...parked, ...world.parked, ...life.drift.map(({ v }) => v)];
-  const solidCars = [...sceneCars, ...(police?.active ?? [])];
-  const obstacles = [...solidCars];
+  sceneCars.length = solidCars.length = obstacles.length = 0;
+  for (const v of parked) sceneCars.push(v);
+  for (const v of world.parked) sceneCars.push(v);
+  for (const k of life.drift) sceneCars.push(k.v);
+  for (const v of sceneCars) solidCars.push(v);
+  if (police) for (const v of police.active) solidCars.push(v);
+  for (const v of solidCars) obstacles.push(v);
   if (mode === 'foot') obstacles.push(walker);
   const focus = mode === 'car' ? car : walker;
+  let walkers = 0;
   for (const person of crowd.people) {
     if (Math.abs(person.z - focus.z) > 75 || Math.abs(person.x - focus.x) > 38) continue;
     if (REAL ? !world.trafficSurfaceAt(person.x, person.z, person.y) : Math.abs(person.x) > 13.4) continue;
-    obstacles.push({ x: person.x, y: person.y, z: person.z, r: 0.5, speed: 0 });
+    const o = walkerObstacles[walkers++] ||= { x: 0, y: 0, z: 0, r: 0.5, speed: 0 };
+    o.x = person.x; o.y = person.y; o.z = person.z;
+    obstacles.push(o);
   }
   traffic.update(dt, obstacles, focus);
   for (const p of parked) p.update(dt, inputCache, world, traffic, solidCars, traffic.lights ?? traffic.night);
-  if (car.impact > 3) sound.crash(car.impact);
+  // one crash per hit: a car scraping along a wall reports an impact every tick
+  if (car.impact > 3 && (t - crashAt > .22 || car.impact > crashPeak * 1.6)) { sound.crash(car.impact); crashAt = t; crashPeak = car.impact; }
+  else if (car.impact < 1) crashPeak = 0;
   if (mode==='car' && car.impact>5 && police?.active.includes(car.impactVehicle)) police.report('patrol',2);
   if (interactions.active && (wasted > 0 || hp <= 0 || police?.detained)) interactions.cancel();
   const beforeMode = mode;
@@ -739,11 +787,19 @@ function step(dt, draw = true) {
     }
   } else punchAt = 0;
 
-  const threats = [{ x: car.x, y: car.y, z: car.z, width: car.dims.W, fast: car.speed > 2, spd: Math.abs(car.speed), vx: car.vx || 0, vz: car.vz || 0, player: mode === 'car' }];
+  threats.length = 0;
+  let threatCount = 0;
+  const threat = (x, y, z, width, spd, vx, vz, player) => {
+    const o = threatPool[threatCount++] ||= {};
+    o.x = x; o.y = y; o.z = z; o.width = width; o.fast = spd > 2; o.spd = spd; o.vx = vx; o.vz = vz; o.player = player;
+    threats.push(o);
+  };
+  threat(car.x, car.y, car.z, car.dims.W, Math.abs(car.speed), car.vx || 0, car.vz || 0, mode === 'car');
   life.threats(threats);
-  for (const v of traffic.near(focus.x, focus.z, 105)) {
+  for (const v of traffic.near(focus.x, focus.z, 105, threatNear)) {
     if (!REAL && (Math.abs(v.x) <= 9 || Math.abs(v.y) >= 3)) continue;
-    threats.push({ x: v.x, y: v.y, z: v.z, width: v.dims.W, fast: v.speed > 2, spd: v.speed, vx: Math.sin(v.yaw) * v.speed, vz: Math.cos(v.yaw) * v.speed });
+    // only moving traffic can frighten anyone: parked and queued cars are not threats
+    if (v.speed > 2) threat(v.x, v.y, v.z, v.dims.W, v.speed, Math.sin(v.yaw) * v.speed, Math.cos(v.yaw) * v.speed, false);
   }
   if (cameraInStep) updateCamera(dt);
   const ev = crowd.update(t, dt, threats, focus, mode === 'foot' && !wasted && !interactions.active ? walker : null, traffic, solidCars, camera);
@@ -757,8 +813,10 @@ function step(dt, draw = true) {
   }
   if (wasted > 0) { wasted -= dt; walker.speed = 0; if (wasted <= 0) { wasted = 0; hp = 100; hud.toast('Back on your feet'); } }
   hp = Math.min(100, hp + dt * 1.5); flash = Math.max(0, flash - dt);
-  hpEl.style.width = Math.max(0, hp) + '%'; hpWrap.style.opacity = mode === 'foot' ? 1 : 0;
-  vign.style.opacity = Math.min(0.85, flash * 2.4 + (wasted > 0 ? 0.6 : 0));
+  const hpShown = Math.round(Math.max(0, hp));
+  if (hpEl._shown !== hpShown) { hpEl._shown = hpShown; hpEl.style.width = hpShown + '%'; }
+  hud.fade(hpWrap, mode === 'foot' ? 1 : 0);
+  hud.fade(vign, Math.min(0.85, flash * 2.4 + (wasted > 0 ? 0.6 : 0)));
   life.update(t, dt, lampN, focus, mode === 'car' ? car : null);
   if (life.lastSmash) {
     if (life.lastSmash>=1) police?.report('checkpoint');
@@ -775,7 +833,7 @@ function step(dt, draw = true) {
     sound.siren(police.nearest,focus,camS.yaw,t);
   }
   world.update(t, dt);
-  if (lampN > 0.05 || lampLights[0].intensity > 0) updateLampLights(focus.x, focus.z);
+  if (lampN > 0.05 || lampSlots.some(slot => slot.gain > 0)) updateLampLights(focus.x, focus.z, dt);
 
   // HUD
   hud.tick(dt);
@@ -801,7 +859,7 @@ function step(dt, draw = true) {
     fullmap.hudTick(hud.mg, hud.map.width, focus.x, focus.z, mode === 'car' ? camS.yaw : camS.yaw + camS.uYaw);
   }
   if (sound.on) sound.ambience(focus, camS.yaw + camS.uYaw, mode === 'car', world.vendorSteam || [],
-    traffic.near(focus.x,focus.z,95));
+    traffic.near(focus.x,focus.z,95,ambientNear));
   sound.envUpdate(dt, camera, envAudio(focus));   // env-audio: rain, thunder, wind, birds, river, traffic, crowd
   if (t >= shadowAt && nightShadows) {
     renderer.shadowMap.needsUpdate = true;

@@ -25,20 +25,27 @@ export class HUD {
       this.zoneEl.textContent = name; this.zoneSub.textContent = 'J.P. Ganga Path · Patna';
     }
     this.zoneT -= dt;
-    this.zoneEl.parentElement.style.opacity = this.zoneT > 0 ? Math.min(1, this.zoneT) : 0;
+    this.fade(this.zoneEl.parentElement, this.zoneT > 0 ? Math.min(1, this.zoneT) : 0);
   }
-  toast(msg, t = 2.2) { this.toastEl.textContent = msg; this.toastT = t; }
-  tick(dt) { this.toastT -= dt; this.toastEl.style.opacity = this.toastT > 0 ? Math.min(1, this.toastT * 2) : 0; }
+  toast(msg, t = 2.2) { this.text(this.toastEl, msg); this.toastT = t; }
+  tick(dt) { this.toastT -= dt; this.fade(this.toastEl, this.toastT > 0 ? Math.min(1, this.toastT * 2) : 0); }
+  // The DOM is only touched when a shown value changes: these run every simulation tick.
+  fade(el, opacity) {
+    const value = Math.round(opacity * 50) / 50;
+    if (el._opacity !== value) { el._opacity = value; el.style.opacity = value; }
+  }
+  text(el, value) { if (el._text !== value) { el._text = value; el.textContent = value; } }
   speed(kmh, maxKmh, label) {
-    this.speedEl.textContent = Math.round(kmh);
-    this.unitEl.style.width = Math.min(100, kmh / maxKmh * 100) + '%';
-    this.modeEl.textContent = label;
+    this.text(this.speedEl, Math.round(kmh));
+    const bar = Math.round(Math.min(100, kmh / maxKmh * 100));
+    if (this.unitEl._bar !== bar) { this.unitEl._bar = bar; this.unitEl.style.width = bar + '%'; }
+    this.text(this.modeEl, label);
   }
   clock(label) {
     if (label === this.lastClock) return;
     this.lastClock = label; (this.clockTime || this.clockEl).textContent = label;
   }
-  prompt(text) { this.promptEl.textContent = text || ''; this.promptEl.style.opacity = text ? 1 : 0; }
+  prompt(text) { this.text(this.promptEl, text || ''); this.fade(this.promptEl, text ? 1 : 0); }
 
   wanted(level, status) {
     if (this.lastWanted===level && this.lastPoliceStatus===status) return;
