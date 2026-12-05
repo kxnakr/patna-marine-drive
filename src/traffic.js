@@ -342,6 +342,11 @@ export class Traffic {
     this.blinks.frustumCulled = false; this.blinks.count = 0;
     this.blinks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.blinks);
+    // env-life: fog lamps (dense fog only)
+    this.fogLamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 0.09, 0.05), new THREE.MeshBasicMaterial({ color: 0xffeeb0, toneMapped: false }), 128);
+    this.fogLamps.frustumCulled = false; this.fogLamps.count = 0; this.fogLamps.visible = false;
+    this.fogLamps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(this.fogLamps);
     for (const v of this.vehicles) {
       v.active = false;
       this.tryRespawn(v, null, []);
@@ -627,7 +632,12 @@ export class Traffic {
     this.age += dt;
     const V = this.vehicles, n = V.length;
     // Time of day: sunset is rush hour on Marine Drive, afternoons are steady, late night thins right out.
-    const nt = this.night, dens = nt <= 0.24 ? 0.84 + 0.16 * nt / 0.24 : 1 - 0.55 * Math.min(1, (nt - 0.24) / 0.7);
+    // env-life: when the living city drives traffic (this.env), density follows ENV.trafficLevel (rush hours x weather)
+    const E = this.env, nt = this.night;
+    const dens = E ? E.dens : nt <= 0.24 ? 0.84 + 0.16 * nt / 0.24 : 1 - 0.55 * Math.min(1, (nt - 0.24) / 0.7);
+    const eSpeed = E ? E.speed : 1, eHead = E ? E.head : 1, eDecel = E ? E.decel : 3.75;
+    // rush-hour platoons: respawns come in pulses per lane, so cars travel in bunches with gaps between
+    const pulse = E && E.platoon > 0.05 ? E.platoon : 0;
     this.dens += (dens - this.dens) * Math.min(1, dt * 0.4);
     const L = this.byLane;
     for (const l of L) l.length = 0;
@@ -638,6 +648,7 @@ export class Traffic {
       const v = V[i];
       if (!v.active) {
         if (v.rank > this.dens) continue;   // parked for the night
+        if (pulse && Math.sin(this.age * 0.16 + v.lane * 2.1) < -0.25 * pulse) continue;   // between platoons
         v.respawn -= dt;
         if (v.respawn <= 0) this.tryRespawn(v, focus, obstacles);
         continue;
@@ -661,7 +672,11 @@ export class Traffic {
       const ft = v.filtT > 0 ? v.filtSide - v.latBase : 0;
       v.filt += THREE.MathUtils.clamp(ft - v.filt, -dt * 1.1, dt * 1.1);
       v.latOff = v.latBase + Math.sin(v.ph * (0.13 + v.pers * 0.1)) * v.wAmp + Math.sin(v.ph * 0.031) * v.wAmp * 0.28 + (v.pull || 0) + v.filt;
-      let target = v.des * v.pers * (1 + 0.037 * Math.sin(v.ph * 0.21)) * (onRing ? 0.49 : 1);
+      let target = v.des * v.pers * (1 + 0.037 * Math.sin(v.ph * 0.21)) * (onRing ? 0.49 : 1) * eSpeed;
+      // late at night a few bikes tear down the empty drive
+      if (E && E.nightBikes > 0.05 && v.type === 'bike' && v.rank < 0.35) target *= 1 + 0.5 * E.nightBikes;
+      // dense fog: some drivers crawl with their hazards on
+      v.hazard = !!E && E.hazard > 0.05 && v.rank < 0.15 * E.hazard && !v.parked;
       // autos stop at the roadside for passengers
       if (v.type === 'auto' && !onRing && v.lane === 1 && !path.open && !(v.stopT > 0) && !v.plan && R() < dt * 0.012) { v.stopT = 6 + R() * 10; v.sig = 1; }
       if (v.stopT > 0) {
@@ -670,8 +685,8 @@ export class Traffic {
         if (target === 0) { v.stopT -= dt; if (v.stopT <= 0) v.sig = v.indic ? -1 : 0; }
       } else if (v.pull) { v.pull = Math.max(0, v.pull - dt * Math.min(0.76, v.speed * 0.14)); if (v.pull < 0.1 && v.sig === -1 && !v.plan) v.sig = 0; }
       const leadV = v.leadV || 0;
-      const cushion = 2.6 + Math.max(0, v.speed - leadV) * 0.58 + v.speed * 0.42;
-      const safe = Math.sqrt(Math.max(0, leadV * leadV + 2 * 3.75 * (v.gap - cushion)));
+      const cushion = 2.6 + Math.max(0, v.speed - leadV) * 0.58 + v.speed * 0.42 * eHead;
+      const safe = Math.sqrt(Math.max(0, leadV * leadV + 2 * eDecel * (v.gap - cushion)));
       target = Math.min(target, safe);
       if (v.jacked) target = 0;   // being dragged out of it
       const wantedAccel = THREE.MathUtils.clamp((target - v.speed) * 1.25, -6.3, TYPES[v.type].accel * 0.52);
@@ -826,13 +841,13 @@ export class Traffic {
   writeMatrices() {
     const m = this._m, q = this._q, e = this._e, p = this._p, sc = this._s;
     const col = this._color, carTransform = this._carTransform, seatTransform = this._occupantTransform;
-    const night = this.night, cam = this.cam;
+    const night = this.lights ?? this.night, cam = this.cam, fogLamp = this.env?.fogLamp || 0;   // env-life: headlights on at dusk, in rain and fog
     const cx = cam.position.x, cz = cam.position.z;
     cam.updateMatrixWorld();
     const view = this._frustum ||= new THREE.Frustum();
     const bounds = this._visibilitySphere ||= new THREE.Sphere();
     view.setFromProjectionMatrix((this._viewMatrix ||= new THREE.Matrix4()).multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse));
-    let bi = 0, contacts = 0, tails = 0, blinks = 0;
+    let bi = 0, contacts = 0, tails = 0, blinks = 0, fogs = 0;
     const blinkPhase = this.age * BLINK_HZ;
     for (const g of this.groups) { g.n = 0; g.nearShadow = false; if (g.caster) g.caster.count = 0; }
     for (const g of this.occupantGroups) if (g) g.n = 0;
@@ -892,16 +907,23 @@ export class Traffic {
         this.trails.setMatrixAt(tails++,m);
       }
       // indicators: amber corner lamps on the signalling side, front and rear
-      if (v.sig && !v.parked && d < 140 && blinks < 190 && (blinkPhase + v.id * 0.37) % 1 < 0.5) {
-        const side = v.sig > 0 ? 1 : -1, bike = v.type === 'bike';
+      const sig = v.hazard ? 2 : v.sig;
+      if (sig && !v.parked && d < 140 && blinks < 188 && (blinkPhase + (v.hazard ? 0 : v.id * 0.37)) % 1 < 0.5) {
+        const bike = v.type === 'bike';
         const hx = bike ? 0.16 : v.dims.W * 0.47, hy = bike ? 0.95 : v.dims.H * 0.45, hz = v.dims.L * 0.5;
         const lq = this._blinkQ ||= new THREE.Quaternion();
         e.set(v.pitch || 0, v.yaw, 0, 'YXZ'); lq.setFromEuler(e);
         const lp = this._blinkP ||= new THREE.Vector3(), one = this._one ||= new THREE.Vector3(1, 1, 1);
-        for (const fz of [1, -1]) {
+        for (const side of sig === 2 ? [1, -1] : [sig > 0 ? 1 : -1]) for (const fz of [1, -1]) {
           lp.set(side * hx, hy, fz * hz).applyQuaternion(lq).add(p.set(v.x, v.y, v.z));
           this.blinks.setMatrixAt(blinks++, m.compose(lp, lq, one));
         }
+      }
+      // fog lamps: two low white-yellow lamps in the bumper in dense fog
+      if (fogLamp > 0.05 && !v.parked && d < 120 && v.type !== 'bike' && fogs < 126) {
+        const lq = this._blinkQ ||= new THREE.Quaternion(), lp = this._blinkP ||= new THREE.Vector3(), one = this._one ||= new THREE.Vector3(1, 1, 1);
+        e.set(v.pitch || 0, v.yaw, 0, 'YXZ'); lq.setFromEuler(e);
+        for (const s of [1, -1]) { lp.set(s * v.dims.W * 0.36, 0.42, v.dims.L * 0.5 + 0.02).applyQuaternion(lq).add(p.set(v.x, v.y, v.z)); this.fogLamps.setMatrixAt(fogs++, m.compose(lp, lq, one)); }
       }
       if (!v.parked && night > 0.03 && d < 200) {
         p.set(v.x + Math.sin(v.yaw) * v.dims.L / 2, 0.065 + v.y, v.z + Math.cos(v.yaw) * v.dims.L / 2);
@@ -933,6 +955,8 @@ export class Traffic {
       if (g.n) mesh.instanceMatrix.needsUpdate = true;
     }
     this.blinks.count = blinks; if (blinks) this.blinks.instanceMatrix.needsUpdate = true;
+    this.fogLamps.count = fogs; this.fogLamps.visible = fogs > 0; if (fogs) this.fogLamps.instanceMatrix.needsUpdate = true;
+    this.fogLamps.material.color.setRGB(1, 0.93, 0.7).multiplyScalar(0.4 + 1.6 * fogLamp);
     this.trails.count = tails; if (tails) this.trails.instanceMatrix.needsUpdate = true;
     this.trails.material.opacity = night * .19;
     this.contacts.count = contacts;

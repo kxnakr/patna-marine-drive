@@ -8,6 +8,7 @@ import { A, pbrTop } from '../assets.js';
 import { Avatar } from '../people.js';
 import * as TX from '../tex.js';
 import { rng } from '../geo.js';
+import { waveMaterial } from '../env/city-life.js';
 import { loadOSM, Carriageway, RoadIndex, Land, EMB, GROUND, CW_IN, CW_OUT, PARAPET, LANES, ring } from './data.js';
 import { Tiles, Streamer } from './batch.js';
 import { buildRoad, buildLamps, buildParapets, buildMedianShrubs, roadStudPoints } from './road.js';
@@ -69,12 +70,12 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const facade = TX.facadeTextures();
   const bldMat = new THREE.MeshStandardMaterial({ map: facade.map, vertexColors: true, roughness: 0.92, emissive: 0xffffff, emissiveMap: facade.emissive, emissiveIntensity: 0 });
   facadePatch(bldMat, 'far', { ground: GROUND, storey: 3.2, plinth: 0, low: !!quality.low });   // rx-houses: plaster scan + weathering on the far LOD
-  onNight((n) => { bldMat.emissiveIntensity = n * 0.85; });
+  onNight((n) => { bldMat.emissiveIntensity = n * 0.85; }); waveMaterial(bldMat);   // env-life: windows light up one by one
   // [rx-road] wetness is handled inside asphaltLook (roadPatina no longer applied to the Ganga Path)
   const streetMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), A.tex.asphalt, 5, { k: 0.75, nor: 0.4, rough: 0.8 });
   const ghatMat = pbrTop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), A.tex.concrete, 2, { k: 0.5, nor: 0.5 });
   const headMat = new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffe3b0, emissiveIntensity: 0 });
-  onNight((n) => { headMat.emissiveIntensity = 0.2 + n * 3; });
+  onNight((n) => { headMat.emissiveIntensity = 0.2 + n * 3; }); waveMaterial(headMat);   // env-life: lamp-by-lamp switch-on
 
   // ---------- road ----------
   const riverSites = ghatSites(osm.poi.ghats, eb);   // [real-river] ghats on the river side
@@ -100,7 +101,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     const im = new THREE.InstancedMesh(g, m, heads.length), o = new THREE.Object3D();
     heads.forEach(([x, y, z, yaw], i) => { o.position.set(x, 0.06, z); o.rotation.set(0, yaw, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
     im.frustumCulled = false; im.renderOrder = 2; add(im);
-    onNight((n) => { m.opacity = n * 0.5; im.visible = n > 0.03; });
+    onNight((n) => { m.opacity = n * 0.5; im.visible = n > 0.03; }); waveMaterial(m);
   }
   stats.lamps = lamps.length;
 
@@ -168,7 +169,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   W.ghatZones = ghatZones;   // real-life: people sit on the ghat steps (src/realmap/life.js)
   const shopTex = shopTextures();
   const shopMat = new THREE.MeshStandardMaterial({ map: shopTex.map, roughness: 0.8, emissive: 0xffffff, emissiveMap: shopTex.emissive, emissiveIntensity: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  onNight((n) => { shopMat.emissiveIntensity = n * 1.1; });
+  onNight((n) => { shopMat.emissiveIntensity = n * 1.1; }); waveMaterial(shopMat);
   const cityMeshes = [...cityT.meshes({ bld: bldMat, street: streetMat, shop: shopMat }, { shadow: { bld: true } }), ...ghatT.meshes({ ghat: ghatMat })];
   for (const m of cityMeshes) { add(m); stream.add(m, m.material === streetMat ? 1400 : 2400); }
   const tankMesh = add(buildTanks(tanks));
@@ -250,6 +251,13 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
       const d = W.deckAt(x, z); if (d !== null && y > d - 2.5) return d;
     }
     return W.groundAt(x, z);
+  };
+  // env-life: height of a deck / flyover passing over (x, z) at least 3.2 m above the ground, or null (rain shelter)
+  W.overheadAt = (x, z) => {
+    const g = W.groundAt(x, z), d = W.deckAt(x, z);
+    if (d !== null && d - g > 3.2) return d;
+    for (let y = g + 4; y < g + 26; y += 3) { const l = linkIndex.query(x, z, y, lq); if (l && l.d < l.hw - 0.5 && l.y - g > 3.2) return l.y; }
+    return null;
   };
   // buildings are solid at street level
   const bColl = new SpatialGrid(40);

@@ -51,6 +51,7 @@ export const ENV = {
   crowdLevel: 1,         // how many people are out, 0..1 (time of day x weather)
   trafficLevel: 1,       // traffic density 0..1 (rush hours x weather)
   traction: 1,           // tyre grip multiplier (wet 0.7, puddles lower)
+  driven: false,         // [env-life] env-core sets true once it fills ENV each frame; until then the living city follows the legacy T / Y state
 };
 export const listeners = new Set();     // f(ENV) called after each core update
 export const onEnv = (f) => { listeners.add(f); return () => listeners.delete(f); };

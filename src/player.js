@@ -470,9 +470,20 @@ export class PlayerVehicle {
     this.steer = THREE.MathUtils.lerp(this.steer, steer, 1 - Math.exp(-dt * steerRate));
     this.reverseTime = brake && forward < 0.25 ? this.reverseTime + dt : 0;
     const reversing = brake && this.reverseTime > 0.23 && forward < 0.25;
+    // env-life: weather grip. envGrip = ENV.traction (wet ~0.7, standing water lower). Deep puddles above
+    // ~70 km/h can aquaplane: a brief loss of grip and braking, then the tyres bite again.
+    const wet = this.envWet ?? (world.wetness ?? 0), tr = this.envGrip ?? 1 - wet * 0.17;
+    if (drive && (this.envPuddles || 0) > 0.35 && !offRoad && Math.abs(forward) > 19.4 && !(this.aqua > 0) && !(this.aquaCd > 0)) {
+      // puddles lie in patches: a hash of the road position decides where the water stands
+      const cell = Math.floor(this.x / 9) * 7919 + Math.floor(this.z / 9) * 104729, h = Math.abs(Math.sin(cell * 12.9898) * 43758.5453) % 1;
+      if (h < (this.envPuddles - 0.3) * 0.5) { this.aqua = 0.45 + h * 1.2; this.aquaCd = 2.5; this.spin += (h - 0.06) * 2.2 * Math.sign(forward); }
+    }
+    this.aqua = Math.max(0, (this.aqua || 0) - dt); this.aquaCd = Math.max(0, (this.aquaCd || 0) - dt);
+    const aquaK = this.aqua > 0 ? 0.3 : 1;
     let accel = 0;
     if (hand || (brake && !reversing) || (throttle && forward < -0.18)) {
-      const strength = hand ? Math.min(P.brake, 7.5) : Math.min(P.brake, offRoad ? 5.6 : 9.6-(world.wetness ?? 0)*1.65);
+      // dry tarmac ~9.6 m/s2; wet ~6.7 (traction 0.7); aquaplaning almost nothing
+      const strength = (hand ? Math.min(P.brake, 7.5) : Math.min(P.brake, offRoad ? 5.6 : 9.6 * (this.envGrip !== undefined ? tr : 1 - wet * 0.17))) * aquaK;
       accel = -Math.sign(forward) * Math.min(Math.abs(forward) / dt, strength);
     } else if (reversing) accel = forward > -6.2 ? -P.accel * 0.32 : 0;
     else {
@@ -484,7 +495,8 @@ export class PlayerVehicle {
     const speed = forward + (accel + grade) * dt;
     const maxTurn = P.steer / (1 + (Math.abs(speed) / 12) ** 1.55);
     this.steerAngle = this.steer * maxTurn;
-    const grip = offRoad ? .65 : 1-(world.wetness ?? 0)*.17;
+    // lateral grip falls less than braking grip (keeps it fun): wet traction 0.7 -> 0.82 of the dry limit
+    const grip = (offRoad ? .65 : this.envGrip !== undefined ? 0.4 + 0.6 * tr : 1 - wet * .17) * aquaK;
     // tyre limit (lateral m/s²): past it the car runs wide (understeer) instead of turning harder
     const latLimit = 8.2 * grip * Math.min(1.05, P.grip / 11);
     const yawRate = THREE.MathUtils.clamp(speed * Math.tan(this.steerAngle) / this.wheelbase,

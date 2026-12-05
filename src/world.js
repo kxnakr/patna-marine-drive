@@ -11,6 +11,7 @@ import { foliageWind, roadPatina, filterRoadDecals, riverfrontFurniture } from '
 import { riverSurface } from './river.js';
 import { buildDefaultCity, cityBlocked, FRONT_X, FAR_X } from './city-houses.js';
 import { mudMaterial, cityGround } from './city-ground.js';
+import { waveMaterial } from './env/city-life.js';
 
 const { ZEND, ROAD_END: RE, MEDIAN_END: ME } = C;
 const R = rng(20251204);
@@ -227,7 +228,7 @@ export function buildWorld(scene, quality, sky) {
   const lampHeadMat = new THREE.MeshStandardMaterial({
     color: 0xc0b9ac, roughness: .38, emissive: 0xffdfad, emissiveIntensity: 0,
   });
-  onNight(n => { lampHeadMat.emissiveIntensity = n * n * 3.7; });
+  onNight(n => { lampHeadMat.emissiveIntensity = n * n * 3.7; }); waveMaterial(lampHeadMat);   // env-life
   const metal = new THREE.MeshStandardMaterial({ color: 0x6d7175, roughness: 0.5, metalness: 0.6 });
   const lampZ = []; for (let z = -ME + 12; z < ME - 5; z += 40) if (Math.abs(z - C.SETU_Z) > 14) lampZ.push(z);
   {
