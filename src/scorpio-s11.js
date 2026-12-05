@@ -11,9 +11,9 @@ export const SCORPIO_S11_CABIN = { front: -.12, rear: -1.02, roof: 1.815, fore: 
 // 1000 x 240 px = 500 x 120 mm. White retro-reflective sheet on aluminium, embossed black border and
 // characters, blue IND band with a chakra-like hologram, laser-etched serial. The bump map lifts the
 // embossed parts so the plate catches light like stamped metal.
-let _plate;
-function plateTextures() {
-  if (_plate) return _plate;
+const _plates = new Map();
+function plateTextures(text = PLATE_TEXT) {
+  if (_plates.has(text)) return _plates.get(text);
   const W = 1000, H = 240;
   const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return [c, c.getContext('2d')]; };
   const [c, g] = mk(), [cb, b] = mk();
@@ -48,7 +48,7 @@ function plateTextures() {
     ctx.save(); ctx.fillStyle = col; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = 'bold 150px "Helvetica Neue", Helvetica, Arial, sans-serif';
     ctx.translate((bx + bw + W - 24) / 2 + dx, H / 2 + 6 + dy); ctx.scale(0.8, 1);
-    ctx.fillText(PLATE_TEXT, 0, 0, (W - bx - bw - 60) / 0.8); ctx.restore();
+    ctx.fillText(text, 0, 0, (W - bx - bw - 60) / 0.8); ctx.restore();
   };
   drawText(g, 'rgba(255,255,255,0.95)', -2, -2);   // light catch on the stamped edge
   drawText(g, 'rgba(0,0,0,0.35)', 2.5, 3);
@@ -60,7 +60,8 @@ function plateTextures() {
   const map = new THREE.CanvasTexture(c), bump = new THREE.CanvasTexture(cs);
   map.colorSpace = THREE.SRGBColorSpace;
   for (const t of [map, bump]) t.anisotropy = 8;
-  _plate = new THREE.MeshStandardMaterial({ name: 'hsrp_plate', map, bumpMap: bump, bumpScale: 2.5, roughness: 0.38, metalness: 0.15, envMapIntensity: 0.75 });
+  const _plate = new THREE.MeshStandardMaterial({ name: 'hsrp_plate', map, bumpMap: bump, bumpScale: 2.5, roughness: 0.38, metalness: 0.15, envMapIntensity: 0.75 });
+  _plates.set(text, _plate);
   return _plate;
 }
 
@@ -77,6 +78,17 @@ function plates() {
     m.position.set(p.x, p.y, p.z); m.rotation.y = p.ry;
     return m;
   });
+}
+
+// HSRP plates for any car: front low on the bumper, rear on the tailgate, placed from the body's bounds.
+export function addPlates(body, text, { front = .5, rear = .95, frontIn = 0, rearIn = 0 } = {}) {
+  body.updateMatrixWorld(true);
+  const inv = body.matrixWorld.clone().invert(), box = new THREE.Box3();
+  body.traverse((o) => { if (o.isMesh) { o.geometry.computeBoundingBox(); box.union(o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld).applyMatrix4(inv)); } });
+  const geo = new THREE.PlaneGeometry(0.5, 0.12), mat = plateTextures(text);
+  for (const [z, y, ry, name] of [[box.max.z + .012 - frontIn, box.min.y + front, 0, 'front'], [box.min.z - .012 + rearIn, box.min.y + rear, Math.PI, 'rear']]) {
+    const m = new THREE.Mesh(geo, mat); m.name = 'plate_' + name; m.position.set(0, y, z); m.rotation.y = ry; body.add(m);
+  }
 }
 
 export function finishScorpioS11(node) {

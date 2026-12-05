@@ -334,7 +334,7 @@ async function loadVehicles() {
   });
   // Traffic and parking request the original meshes as they approach the camera.
   const query = new URLSearchParams(location.search);
-  if (query.get('q') !== 'low') await loadHi(A.veh[query.get('car')] ? query.get('car') : SCORPIO_S11);
+  if (query.get('q') !== 'low') await loadHi(A.veh[query.get('car')] ? query.get('car') : A.veh.Fortuner ? 'Fortuner' : SCORPIO_S11);
 }
 
 // ---------- people ----------

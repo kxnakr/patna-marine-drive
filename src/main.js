@@ -19,7 +19,8 @@ import { TYPES } from './vehicles.js';
 import { Avatar, PUNCH_CONTACT, PUNCH_LENGTH } from './people.js';
 import { HUD } from './hud.js';
 import { Police } from './police.js';
-import { SCORPIO_S11 } from './scorpio-s11.js';
+import { SCORPIO_S11, Z_BLACK, addPlates } from './scorpio-s11.js';
+const MY_CAR = 'Fortuner', MY_PLATE = 'BR 01 AA 0001';   // the player's own black Fortuner
 import { VehicleInteractions } from './interactions.js';
 import { createInspector } from './inspection.js';
 import { Sound } from './audio.js';
@@ -253,9 +254,10 @@ window.__env.apply = applyNight;
 
 // ---------- player ----------
 const parked = [];   // vehicles the player owns (driven one included)
-const startVar = A.veh[Q.get('car')] ? Q.get('car') : SCORPIO_S11;
+const startVar = A.veh[Q.get('car')] ? Q.get('car') : A.veh[MY_CAR] ? MY_CAR : SCORPIO_S11;
 const carProbe = !quality.high || Q.get('probe') === '0' ? null : new CarReflections(renderer, quality.ultra ? 256 : 128);
-let car = new PlayerVehicle(scene, Object.keys(VARIANTS).find((k) => VARIANTS[k].includes(startVar)) || 'suv', startVar, { detailed: !quality.low });
+let car = new PlayerVehicle(scene, Object.keys(VARIANTS).find((k) => VARIANTS[k].includes(startVar)) || 'suv', startVar, { detailed: !quality.low, paint: startVar === MY_CAR ? Z_BLACK : undefined });
+if (startVar === MY_CAR) addPlates(car.body, MY_PLATE, { front: .6, frontIn: -.04, rear: 1.12, rearIn: .08 });
 const defaultZ = Q.get('cam') === 'drone' ? -1374 : -892;
 const requestedZ = Q.has('z') ? Number(Q.get('z')) : defaultZ;
 car.x = C.LANE_X[1] + 3.1;   // parked on the paved shoulder, not blocking the kerb lane
@@ -276,7 +278,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Tab') { e.preventDefault(); document.getElementById('help').classList.toggle('hidden'); return; }
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (e.code === 'F3') e.preventDefault();
-  if (!keys.has(e.code)) once.add(e.code);
+  if (!e.repeat && !keys.has(e.code)) once.add(e.code);
   keys.add(e.code);
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -647,7 +649,10 @@ function step(dt, draw = true) {
   }
   punchCd -= dt;
   if (once.has('Escape') && interactions.active) interactions.cancel();
-  if (once.has('KeyF') && started && !interactions.active && !wasted) {
+  const interactEdge=once.has('KeyF');
+  const interactQuiet=t-(interactions.lastInput ?? -1)>.23;
+  if (interactEdge) interactions.lastInput=t;
+  if (interactEdge && interactQuiet && started && !interactions.active && !wasted) {
     if (mode === 'car') {
       if (car.speed < .9) interactions.start({kind:'own',v:car},true);
       else hud.toast('Stop before getting out');
@@ -734,7 +739,7 @@ function step(dt, draw = true) {
   hud.zone((world.zoneAt || C.zoneAt)(focus.z, focus.x), dt);
   if (mode === 'car') {
     hud.speed(car.speed * 3.6, TYPES[car.type].maxV * 3.6,
-      car.variant === SCORPIO_S11 ? 'Scorpio Classic S11' : carName(car.type));
+      car.variant === SCORPIO_S11 ? 'Scorpio Classic S11' : car.variant === MY_CAR ? 'Toyota Fortuner' : carName(car.type));
     hud.prompt(interactions.active ? '' : car.speed < .9 ? 'F  get out' : '');
     const ratios = car.type === 'auto' || car.type === 'bike' ? [3.5,7.5,12.5,20,30] : [5.2,10.8,17.8,26,37,51];
     const spd = Math.abs(car.vf), limit = ratios.find((v)=>spd<v) ?? ratios.at(-1);
