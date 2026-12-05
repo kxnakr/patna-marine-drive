@@ -1,6 +1,9 @@
 // Browser-synthesized vehicle and street sound. N toggles audio.
+// env-audio: the ENV-driven spatial ambience (rain, thunder, wind, birds, river, traffic, crowd) lives in
+// src/env/audio-ambience.js and is created here on the first user gesture (the N key).
+import { Ambience } from './env/audio-ambience.js';
 export class Sound {
-  constructor() { this.ctx = null; this.on = false; }
+  constructor() { this.ctx = null; this.on = false; this.paused = false; this.amb = null; this.sleepTimer = 0; }
   init() {
     if (this.ctx) return;
     const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
@@ -34,8 +37,30 @@ export class Sound {
     this.hornAt = c.currentTime + 9;
     this.lastAmbience = -1;
     this.noise.start();
+    try { this.amb = new Ambience(c, this.master); } catch (e) { console.warn('ambience disabled', e); this.amb = null; }
+    // a hidden tab costs nothing: suspend the context, resume on return (if sound is on and not paused)
+    this.onVis = () => this.wake();
+    document.addEventListener('visibilitychange', this.onVis);
   }
-  toggle() { this.init(); if (!this.ctx) return false; this.on = !this.on; this.ctx.resume(); this.master.gain.setTargetAtTime(this.on ? 0.5 : 0, this.ctx.currentTime, 0.1); return this.on; }
+  // run the context only while it can be heard (sound on, map closed, tab visible)
+  wake() {
+    if (!this.ctx) return;
+    clearTimeout(this.sleepTimer); this.sleepTimer = 0;
+    const audible = this.on && !this.paused && !document.hidden;
+    const g = audible ? 0.5 : 0;
+    this.master.gain.setTargetAtTime(g, this.ctx.currentTime, audible ? 0.1 : 0.05);
+    if (audible) this.ctx.resume();
+    else this.sleepTimer = setTimeout(() => { this.sleepTimer = 0; if (!(this.on && !this.paused && !document.hidden)) this.ctx.suspend(); }, 350);
+  }
+  toggle() { this.init(); if (!this.ctx) return false; this.on = !this.on; this.wake(); return this.on; }
+  pause(p) { this.paused = !!p; this.wake(); }
+  // ENV ambience; s = { inCar, speed, world, traffic, people, focus, scene }
+  envUpdate(dt, camera, s) { if (this.amb && this.on && !this.paused) this.amb.update(dt, camera, s); }
+  dispose() {
+    clearTimeout(this.sleepTimer);
+    if (this.onVis) document.removeEventListener('visibilitychange', this.onVis);
+    this.amb?.dispose(); this.ctx?.close();
+  }
   engine(rpm, load, slip, active) {
     if (!this.ctx || !this.on) return;
     const t = this.ctx.currentTime, f = 38 + rpm * 120;
@@ -65,7 +90,8 @@ export class Sound {
     this.murmur.pan.setTargetAtTime(pan,time,.15);
     this.griddle.level.setTargetAtTime(sizzle*.125*outside,time,.10);
     this.griddle.pan.setTargetAtTime(pan,time,.10);
-    const breeze = (.018+.006*Math.sin(time*.48)) * (listener.x>14?1.3:.6) + Math.min(.044,(listener.speed||0)*.0013);
+    // env-audio: wind and distant horns now come from the ENV ambience (Ambience.update)
+    const breeze = this.amb ? 0 : (.018+.006*Math.sin(time*.48)) * (listener.x>14?1.3:.6) + Math.min(.044,(listener.speed||0)*.0013);
     this.breeze.level.setTargetAtTime(breeze,time,.26);
     this.breeze.pan.setTargetAtTime(-Math.cos(yaw)*.48,time,.21);
     let passing = null, passingD = 45, distant = null;
@@ -77,7 +103,7 @@ export class Sound {
     }
     this.roadNoise.level.setTargetAtTime(passing ? Math.exp(-passingD/13)*.14*outside : 0,time,.17);
     this.roadNoise.pan.setTargetAtTime(panAt(passing,passingD),time,.15);
-    if (time > this.hornAt) {
+    if (!this.amb && time > this.hornAt) {
       this.hornAt = time + 9 + Math.random()*17;
       if (distant) this.horn(panAt(distant,Math.hypot(distant.x-listener.x,distant.z-listener.z)),.05);
     }

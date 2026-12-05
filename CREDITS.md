@@ -77,3 +77,9 @@ The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin)
 ## Code
 
 - `lib/addons/GTAOPass.js`, `Pass.js`, `GTAOShader.js`, `PoissonDenoiseShader.js`, `CopyShader.js`, `SimplexNoise.js`: three.js r170 examples (MIT). GTAOPass is patched to accept an external depth buffer without its own normal pass.
+
+## Environment audio (src/env/audio-*.js)
+All ambience is synthesized in the browser with WebAudio; no recordings are used. Rain (roar, drops on road/water/leaves,
+car-roof drumming), thunder, wind, birds (house crow, common myna, red-vented bulbul, black kite, rose-ringed parakeets),
+crickets, frogs, dog barks, river lapping, oars, traffic hum, horns, bike engines and crowd babble are generated from
+noise, oscillators and simple modal/formant models in src/env/audio-synth.js.
