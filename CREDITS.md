@@ -73,3 +73,10 @@ The original Golghar model uses the profile and height described by [Bihar Touri
 
 ## Patna mohalla (city side)
 The houses, the facade atlas (windows, grills, shutters, signboards, brick, tin) and the grill texture are procedural, drawn in code (`src/city-atlas.js`, `src/city-houses.js`). The ground blends the CC0 Poly Haven mud textures listed above (`src/city-ground.js`).
+
+## Ground and vegetation (real map, CC0)
+All from [Poly Haven](https://polyhaven.com), CC0 1.0. They are repacked into albedo (AO baked in), normal + roughness, and height JPEGs in `assets/tex/ground/`:
+- Ground textures: dirt (Charlotte Baglioni), mud_cracked_dry_riverbed_002 (Dario Barresi, Dimitrios Savva), brown_mud_02 (Rob Tuytel), dense_sand (Dimitrios Savva), damp_beach_sand (Dimitrios Savva), sparse_grass (Amal Kumar), farm_soil (Amal Kumar), withered_grass (Charlotte Baglioni).
+- Stone pitching: coral_stone_wall (Dimitrios Savva).
+- Trees and shrubs: jacaranda_tree (Rico Cilliers, with guidance from Rob Tuytel). The trunk and limbs were decimated in Blender into `assets/models/neem_wood.glb`. The impostor `assets/tex/trees/neem_imp.png` and the leaf-cluster cards `assets/tex/trees/neem_cards.png` are renders of this model.
+- The grass blades, stones, brick pieces, leaves, litter and kans clumps are built in code.

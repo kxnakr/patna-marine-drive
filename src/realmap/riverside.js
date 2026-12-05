@@ -12,6 +12,8 @@ import { box, cyl, paint, merge, rng } from '../geo.js';
 import { Tiles } from './batch.js';
 import { GROUND, WATER_Y, CW_OUT, PARAPET } from './data.js';
 import { RiverModel, G2 } from './river-model.js';
+import { splatMaterial, pitchingMaterial as stonePitching } from '../ground-pbr.js';   // [rx-ground]
+import { impostorCard, impostorMaterial, treeMatrix, pickSpecies, speciesTint } from './trees.js';   // [rx-ground]
 import { promenadeAt, PU1 as PROM_U1, PY as PROM_Y, BANK_TOP, LEDGE as PROM_LEDGE } from './promenade.js';   // real-life
 
 const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -152,8 +154,15 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
 
   // ---------- floodplain / diara / channel bed mesh (1 km tiles, 10 m grid) ----------
   const fieldMat = floodplainMaterial();
-  const cDry = new THREE.Color(0xcdb894), cDamp = new THREE.Color(0x96826a), cBed = new THREE.Color(0x6a5c49);
-  const cGrass = new THREE.Color(0x8d8c5c), cFar = new THREE.Color(0x7a8052), cTmp = new THREE.Color();
+  // [rx-ground] per-vertex layer weights for the PBR splat: (sand, wet sand / silt, grass, channel mud)
+  const gwAt = (x, z, d, dr, mainK) => {
+    const s = d - M.beach(x, z);
+    const n2 = 0.5 + 0.5 * Math.sin(x * 0.0093 + z * 0.0051 + Math.sin(z * 0.0031) * 2) * Math.sin(z * 0.0079 - x * 0.0047);
+    let grass = smooth(0.55, 0.85, n2) * smooth(30, 60, dr) * smooth(-20, -60, s) * 0.6;
+    grass = Math.max(grass, (mainK ? 0.25 * smooth(700, 1600, dr) : 0.8) * smooth(-30, -160, s));
+    const wet = smooth(-16, -1, s), mud = smooth(1, 8, s);
+    return [Math.max(0.05, 1 - grass - wet), wet, grass, mud];
+  };
   // field strips run out from the embankment towards the river: the road normal, on a smooth 200 m lattice
   const BL = 200, BX = Math.ceil((land.x1 - land.x0) / BL) + 1, BZ = Math.ceil((land.z1 - land.z0) / BL) + 1, bdir = new Float32Array(BX * BZ * 2);
   for (let a = 0; a < BX; a++) for (let b = 0; b < BZ; b++) {
@@ -181,14 +190,7 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
       const l = (i - i0) * Wd + (j - j0); if (remap[l] >= 0) return remap[l];
       const k = i * NZ + j, x = M.x0 + i * G2, z = M.z0 + j * G2, h = H[k], d = D[k], dr = M.dRoad[k];
       pos.push(x, h, z);
-      const s = d - M.beach(x, z);
-      const n1 = Math.sin(x * 0.0021 + z * 0.0013) * Math.sin(z * 0.0017 - x * 0.0009 + 1.7);
-      const n2 = 0.5 + 0.5 * Math.sin(x * 0.0093 + z * 0.0051 + Math.sin(z * 0.0031) * 2) * Math.sin(z * 0.0079 - x * 0.0047);
-      cTmp.copy(cDry).multiplyScalar(0.94 + 0.06 * n1);
-      cTmp.lerp(cGrass, smooth(0.55, 0.85, n2) * smooth(30, 60, dr) * smooth(-20, -60, s) * 0.6);
-      cTmp.lerp(cFar, (M.main[k] ? 0.25 * smooth(700, 1600, dr) : 0.8) * smooth(-30, -160, s));
-      cTmp.lerp(cDamp, smooth(-16, -1, s)); cTmp.lerp(cBed, smooth(1, 8, s));
-      col.push(cTmp.r, cTmp.g, cTmp.b);
+      col.push(...gwAt(x, z, d, dr, M.main[k]));   // [rx-ground]
       const patch = smooth(-0.2, 0.25, Math.sin(x * 0.0041 - z * 0.0023 + 0.6) * Math.sin(z * 0.0029 + x * 0.0011) + 0.15);
       const fm = smooth(-70, -150, d) * smooth(34, 60, dr) * patch;
       const [dx, dz] = fm > 0.01 ? gradDir(x, z) : [1, 0];
@@ -206,7 +208,7 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
     if (!idx.length) continue;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('gw', new THREE.Float32BufferAttribute(col, 4));   // [rx-ground] splat weights
     g.setAttribute('fld', new THREE.Float32BufferAttribute(fld, 3));
     g.setIndex(pos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
     g.computeVertexNormals(); g.computeBoundingSphere();
@@ -233,7 +235,7 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
       B.quad(Q(i, u1, -10.3), Q(j, u1, -10.3), Q(j, u2, -11.6), Q(i, u2, -11.6), up, [[8.9, v0], [8.9, v1], [10.1, v1], [10.1, v0]]);
     }
   }
-  const pitchMat = pitchingMaterial();
+  const pitchMat = stonePitching({ waterY: WATER_Y });   // [rx-ground] real stone pitching PBR, world-scaled
   for (const m of ST.meshes({ pitch: pitchMat })) add(m, 2600);
 
   // ---------- ghats ----------
@@ -465,8 +467,8 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
       if (R() > p * prob) continue;
       const cx = Math.floor(x / 250), cz = Math.floor(z / 250), key = cx + ':' + cz;
       let c = chunks.get(key); if (!c) chunks.set(key, c = []);
-      const n = 4 + (R() * 5 | 0);
-      for (let q = 0; q < n; q++) { const px = x + rr(-5, 5), pz = z + rr(-5, 5); c.push([px, groundY(px, pz), pz, rr(1.0, 1.9)]); }
+      const n = 2 + (R() * 3 | 0);   // [rx-ground] bigger clumps, fewer of them
+      for (let q = 0; q < n; q++) { const px = x + rr(-5, 5), pz = z + rr(-5, 5); c.push([px, groundY(px, pz), pz, rr(0.8, 1.25)]); }
     }
     let total = 0; for (const c of chunks.values()) total += c.length;
     const keep = Math.min(1, max / Math.max(1, total)), o = new THREE.Object3D();
@@ -485,8 +487,8 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
 
   // ---------- the far bank and diara islands: tree line and village groves (impostor cards) ----------
   let treeCount = 0;
-  if (A.tree?.imp) {
-    const T = A.tree, spots = [], max = quality.low ? 3500 : 9000;
+  {
+    const spots = [], max = quality.low ? 3500 : 9000;
     for (let i = 0; i < NX; i += 2) for (let j = 0; j < NZ; j += 2) {
       const k = i * NZ + j; if (!M.R[k]) continue;
       const dr = M.dRoad[k]; if (dr < 450 || dr > 3700) continue;
@@ -498,27 +500,9 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
       if (R() < line + grove + 0.004) spots.push([x, groundY(x, z), z, rr(1.1, 1.8)]);
     }
     if (spots.length > max) { for (let i = spots.length - 1; i > 0; i--) { const j = (R() * (i + 1)) | 0; [spots[i], spots[j]] = [spots[j], spots[i]]; } spots.length = max; }
-    const card = new THREE.PlaneGeometry(T.half * 2, T.half * 2); card.translate(0, T.cy, 0);
-    const im = new THREE.MeshStandardMaterial({ map: T.imp, alphaTest: 0.32, alphaToCoverage: true, roughness: 1, color: 0xb4b9a4 });
-    im.onBeforeCompile = (sh) => {
-      sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', `
-        vec3 transformed = vec3(position);
-        #ifdef USE_INSTANCING
-          vec3 ip = instanceMatrix[3].xyz; vec2 dd = normalize(cameraPosition.xz - ip.xz + vec2(.00001));
-          float ang = atan(dd.x, dd.y), c = cos(ang), s = sin(ang), sc = length(instanceMatrix[0].xyz);
-          transformed = vec3(position.x * c, position.y, -position.x * s);
-        #endif`).replace('#include <project_vertex>', `
-          vec4 mvPosition = vec4(transformed, 1.0);
-          #ifdef USE_INSTANCING
-            mvPosition = vec4(ip + transformed * sc, 1.0);
-          #endif
-          mvPosition = viewMatrix * modelMatrix * mvPosition;
-          gl_Position = projectionMatrix * mvPosition;`)
-        .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 0.3, 1.0);');
-    };
-    im.customProgramCacheKey = () => 'treeImpRiver';
+    const card = impostorCard(), im = impostorMaterial('river', 0xd4d8c4);   // [rx-ground] neem impostor
     const mesh = new THREE.InstancedMesh(card, im, spots.length), o = new THREE.Object3D();
-    spots.forEach(([x, y, z, s], i) => { o.position.set(x, y - 0.2, z); o.scale.setScalar(s * 1.3); o.updateMatrix(); mesh.setMatrixAt(i, o.matrix); });
+    spots.forEach(([x, y, z, s], i) => { const k = pickSpecies(R()); mesh.setMatrixAt(i, treeMatrix(x, y - 0.2, z, s * 0.85, k, R() * 6.28)); mesh.setColorAt(i, speciesTint(k)); });
     mesh.frustumCulled = false; mesh.name = 'far bank trees'; scene.add(mesh);
     treeCount = spots.length;
   }
@@ -584,76 +568,90 @@ export function buildRiverside(scene, { land, terrain, eb, sites, stream, qualit
 
   const stats = { ms: Math.round(performance.now() - t0), ghats: zones.length, fpTris, kans: kansCount, trees: treeCount, boats: boats.length };
   console.info('[realmap river]', JSON.stringify(stats), zones.map((z) => z.n + (z.approx ? '~' : '') + '@' + Math.round(z.s) + (z.kind === 'elevated' ? '[' + Math.round(z.U0) + ',' + Math.round(z.U1) + (z.bank ? ' bank' : '') + ']' : '')).join(', '));
-  return { model: M, zones, paintMinimap, skipCell: (i, j) => mine[i * TNZ + j] === 1, ghatAt, gateAt, update, stats, wet };
+  // [rx-ground] grass share of the floodplain splat at a point (3D grass density); 0 off the floodplain mesh
+  const grassAt = (x, z) => {
+    if (!isMine(x, z)) return -1;
+    if (groundY(x, z) < WATER_Y + 0.3) return 0;
+    const k = M.idx(x, z); if (k < 0 || k >= D.length) return 0;
+    const [sd, , gr] = gwAt(x, z, D[k], M.dRoad[k], M.main[k]);
+    return gr / (sd + gr + 1e-3);
+  };
+  return { model: M, zones, paintMinimap, skipCell: (i, j) => mine[i * TNZ + j] === 1, ghatAt, gateAt, update, stats, wet, grassAt };
 }
 
 // ------------------------------------------------------------------------------------------------
-// Sandy floodplain with seasonal field strips (furrowed plots of wheat / mustard / vegetables / tilled soil).
+// [rx-ground] Sandy floodplain on the PBR splat (ground-pbr.js): dry river sand, wet sand and silt at the
+// waterline, cracked silt pans where the flood left mud, dry grass, and seasonal field strips (tilled soil
+// with furrows, or wheat / mustard / vegetable rows) running out from the embankment.
 function floodplainMaterial() {
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
-  m.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 fld; varying vec3 vFld; varying vec2 vFP;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFld = fld; vFP = (modelMatrix * vec4(position, 1.0)).xz;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vFld; varying vec2 vFP;\nfloat rh(float n) { return fract(sin(n * 12.9898) * 43758.5453); }')
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        if (vFld.x > 0.01) {
-          vec2 dir = normalize(vFld.yz + vec2(1e-4)), per = vec2(-dir.y, dir.x);
-          float a = dot(vFP, dir), b = dot(vFP, per);
-          float k = floor(b / 17.0), lb = fract(b / 17.0);
-          float a2 = a + rh(k) * 140.0, kk = floor(a2 / 110.0), la = fract(a2 / 110.0);
-          float h = rh(k * 7.13 + kk * 1.91);
-          vec3 crop = h < 0.34 ? vec3(0.075, 0.105, 0.042) : h < 0.56 ? vec3(0.115, 0.145, 0.06) : h < 0.61 ? vec3(0.28, 0.24, 0.07)
-                    : h < 0.82 ? vec3(0.18, 0.135, 0.085) : vec3(0.27, 0.22, 0.15);
-          crop *= 0.88 + 0.24 * (0.5 + 0.5 * sin(a * 0.11 + b * 0.05) * sin(a * 0.031 - b * 0.07));
-          float px = fwidth(b);
-          float furrow = 0.5 + 0.5 * sin(b * 7.85);
-          crop *= mix(1.0, 0.8 + 0.34 * furrow, 1.0 - smoothstep(0.15, 0.7, px));
-          float edge = min(min(lb, 1.0 - lb) * 17.0, min(la, 1.0 - la) * 110.0);
-          crop = mix(vec3(0.36, 0.30, 0.21), crop, smoothstep(0.35, 0.9 + px, edge));
-          vec3 detail = diffuseColor.rgb / max(vColor.rgb, vec3(0.02));
-          diffuseColor.rgb = mix(diffuseColor.rgb, detail * crop, smoothstep(0.0, 0.6, vFld.x) * 0.92);
-        }`);
-  };
-  m.customProgramCacheKey = () => 'realFloodplain';
-  return pbrTop(m, A.tex.sand, 6.5, { k: 0.8, nor: 0.5 });
+  return splatMaterial(new THREE.MeshStandardMaterial({ roughness: 1 }), {
+    key: 'realFloodplain',
+    vdecl: 'attribute vec4 gw; attribute vec3 fld; varying vec4 vGw; varying vec3 vFld;',
+    vertex: 'vGw = gw; vFld = fld;',
+    fdecl: `varying vec4 vGw; varying vec3 vFld; float fRow; vec3 fTint;
+      float rh(float n) { return fract(sin(n * 12.9898) * 43758.5453); }`,
+    weights: `
+      vec2 p = vGW.xz;
+      float n1 = gFbm(p * .04 + 3.), n2 = gFbm(p * .13 + 11.), n3 = gFbm(p * .07 + 41.);
+      float sand = vGw.x, wetW = vGw.y, grass = vGw.z, mud = vGw.w;
+      // silt left by the last flood: cracked pans on the lower sand, damp mud in the hollows
+      float silt = smoothstep(.55, .72, n1) * (.12 + wetW);
+      w0 = vec4(0., silt * sand * 1.5, mud + wetW * smoothstep(.55, .75, n2) * .6, sand * (.8 + .4 * n2));
+      w1 = vec4(wetW * 1.1, grass * (.2 + .9 * smoothstep(.45, .75, n3)), 0., grass * (.6 + .8 * (1. - smoothstep(.35, .7, n3))));
+      gsWet = smoothstep(${(WATER_Y + 0.55).toFixed(2)}, ${(WATER_Y + 0.04).toFixed(2)}, vGW.y);
+      w1.x += gsWet * 2.;
+      fRow = 0.; fTint = vec3(1.);
+      if (vFld.x > .01) {
+        vec2 dir = normalize(vFld.yz + vec2(1e-4)), per = vec2(-dir.y, dir.x);
+        float a = dot(p, dir), b = dot(p, per);
+        float k = floor(b / 17.), lb = fract(b / 17.);
+        float a2 = a + rh(k) * 140., kk = floor(a2 / 110.), la = fract(a2 / 110.);
+        float h = rh(k * 7.13 + kk * 1.91);
+        float px = fwidth(b);
+        float edge = min(min(lb, 1. - lb) * 17., min(la, 1. - la) * 110.);
+        float inF = smoothstep(.0, .6, vFld.x) * smoothstep(.35, .9 + px, edge);
+        // crop strips (wheat, young wheat, mustard) grow as rows on the grass layer, the rest is tilled soil
+        float crop = h < .61 ? 1. : 0.;
+        float furrow = .5 + .5 * sin(b * 7.85), fine = 1. - smoothstep(.15, .7, px);
+        w0 *= 1. - inF; w1 *= 1. - inF;
+        w1.z += inF * (1. - crop * (.3 + .7 * furrow * fine));
+        w1.y += inF * crop * (.3 + .9 * mix(.6, furrow, fine));
+        fTint = mix(vec3(1.), h < .34 ? vec3(.7, .86, .42) : h < .56 ? vec3(.84, .92, .55) : vec3(1.3, 1.08, .38), inF * crop);
+        fRow = inF * (1. - crop) * (1. - furrow) * fine;
+      }`,
+    post: `
+      diffuseColor.rgb *= fTint;
+      diffuseColor.rgb *= 1. - fRow * .22;`,
+  });
 }
 
-// Stone pitching (as in the compressed world): silt and algae stains towards the water.
-function pitchingMaterial() {
-  const m = pbrTop(new THREE.MeshStandardMaterial({ map: A.tex.roadside.stoneTexture, roughness: 0.96, color: 0xfff6ea }), A.tex.concrete, 3.2, { k: 0.4, nor: 0.2 });
-  const prev = m.onBeforeCompile, key = m.customProgramCacheKey();
-  m.onBeforeCompile = function (sh, r) {
-    prev.call(this, sh, r);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', `
-      #include <roughnessmap_fragment>
-      float algae = smoothstep(-6.5, -10.2, vPW.y) * (.46 + .31 * sin(vPW.z * .075 + vPW.x * .05) + .13 * sin(vPW.z * .73));
-      float seams = pow(.56 + .44 * sin(vPW.z * .23 + vPW.x * .77), 5.);
-      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(.76, .8, .66), algae * .5);
-      diffuseColor.rgb *= .92 + .2 * seams;`);
-  };
-  m.customProgramCacheKey = () => key + '|real-pitching';
-  return m;
-}
-
-// One kans (Saccharum spontaneum) clump: thin blades with white plumes (same build as patna.js addKans).
+// [rx-ground] One kans (Saccharum spontaneum) clump: a tuft of arching leaf blades with tall culms,
+// each carrying a big silky white-silver plume (a fan of feathery strands), 1.4 - 2.8 m tall.
 function kansClump(R) {
-  const stems = [];
-  for (let j = 0; j < 12; j++) {
-    const x = R() * 0.55 - 0.275, z = R() * 0.55 - 0.275, h = 0.5 + R() * 0.9, wind = 0.08 + R() * 0.23, angle = R() * Math.PI * 2;
-    const p = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([
-      x - 0.02, 0, z, x + 0.02, 0, z, x + wind, h, z + 0.05, x + 0.014, h * 0.27, z, x - 0.15, h * 0.39, z + 0.02, x + wind * 0.62, h * 0.62, z,
-    ], 3));
-    p.rotateY(angle); p.computeVertexNormals();
-    stems.push(paint(p, R() > 0.48 ? 0x7d8150 : 0x989a62));
-    const plume = new THREE.BufferGeometry();
-    plume.setAttribute('position', new THREE.Float32BufferAttribute([
-      0, -0.16, 0, -0.05, 0, 0, 0, 0.2, 0, 0, 0.2, 0, 0.05, 0, 0, 0, -0.16, 0,
-      0, -0.16, 0, 0, 0, -0.045, 0, 0.2, 0, 0, 0.2, 0, 0, 0, 0.045, 0, -0.16, 0,
-    ], 3));
-    plume.computeVertexNormals();
-    stems.push(paint(plume.translate(x + wind, h + 0.09, z + 0.04).rotateY(angle), 0xbdb592));
+  const parts = [];
+  const leaf = () => {
+    const a = R() * Math.PI * 2, L = 0.7 + R() * 0.8, w = 0.025 + R() * 0.015, arch = 0.3 + R() * 0.5, P = [], N = 5;
+    for (let k = 0; k <= N; k++) { const t = k / N, h = L * Math.sin(t * 1.35) * 0.9, o = arch * t * t * L, ww = w * (1 - t * 0.9); P.push([o - ww * 0, h, -ww], [o, h, ww]); }
+    const pos = [], idx = [];
+    P.forEach((p) => pos.push(p[0], p[1], p[2]));
+    for (let k = 0; k < N; k++) { const b = k * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.rotateY(a); g.computeVertexNormals();
+    return paint(g.toNonIndexed(), R() < 0.5 ? 0x8a8a52 : 0xa49f68);
+  };
+  for (let j = 0; j < 14; j++) parts.push(leaf());
+  for (let j = 0; j < 7; j++) {
+    const x = (R() - 0.5) * 0.35, z = (R() - 0.5) * 0.35, h = 1.3 + R() * 1.4, lean = (R() - 0.5) * 0.35, ang = R() * Math.PI * 2;
+    const st = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([x - 0.008, 0, z, x + 0.008, 0, z, x + lean, h, z], 3));
+    st.computeVertexNormals(); parts.push(paint(st, 0x9a9466));
+    // plume: 7 feathery strands fanning from the culm top
+    for (let k = 0; k < 7; k++) {
+      const a = ang + (k - 3) * 0.22, L = 0.35 + R() * 0.25, dx = Math.cos(a) * 0.1 + lean * 0.3, dz = Math.sin(a) * 0.1, w = 0.03;
+      const px = x + lean, py = h - 0.1;
+      const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([
+        px - w * Math.sin(a), py, z + w * Math.cos(a), px + w * Math.sin(a), py, z - w * Math.cos(a), px + dx, py + L, z + dz,
+      ], 3));
+      g.computeVertexNormals(); parts.push(paint(g, R() < 0.6 ? 0xe4e0d4 : 0xcfc8b6));
+    }
   }
-  return merge(stems);
+  return merge(parts);
 }
