@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 import struct
 
-source = Path(__file__).resolve().parents[1] / 'assets' / 'generated'
-dest = source / 'runtime'
+source = Path(__file__).resolve().parent / 'sources' / 'generated'
+dest = Path(__file__).resolve().parents[1] / 'assets' / 'generated' / 'runtime'
 dest.mkdir(exist_ok=True)
 for name in ('thela', 'Nexon', 'Activa', 'Bullet'):
     raw = (source / (name + '.glb')).read_bytes()

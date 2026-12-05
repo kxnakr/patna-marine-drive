@@ -6,9 +6,9 @@
 // Species are the same tree shaped and tinted: neem (dense, dark), peepal (broad, lighter), eucalyptus
 // (tall, narrow, grey-green). Shrubs reuse the leaf-cluster cards as small domes.
 import * as THREE from 'three';
-import { GLTFLoader } from '../../lib/addons/GLTFLoader.js';
 import { GROUND } from './data.js';
 import { STREET_W } from './city.js';
+import { loader } from '../assets.js';
 
 const ROOT = new URL('../../', import.meta.url).href;
 // jacaranda frame (metres, trunk base at 0): impostor card side and centre offset, game scale
@@ -130,7 +130,7 @@ export const tickFoliage = (t) => { windU.value = t; };
 
 let woodP = null;
 function loadWood() {
-  if (!woodP) woodP = new GLTFLoader().loadAsync(ROOT + 'assets/models/neem_wood.glb').then((g) => {
+  if (!woodP) woodP = loader.loadAsync(ROOT + 'assets/models/neem_wood.glb').then((g) => {
     const parts = [];
     g.scene.updateMatrixWorld(true);
     g.scene.traverse((o) => { if (o.isMesh) { const geo = o.geometry.clone().applyMatrix4(o.matrixWorld); geo.scale(BASE, BASE, BASE); o.material.side = THREE.FrontSide; parts.push({ geo, mat: o.material }); } });
@@ -163,7 +163,7 @@ export function buildTrees({ land, streets, index, R, quality, extra = [], built
     const off = STREET_W[s.cls] / 2 + 0.6;
     for (let i = 0; i + 1 < s.pts.length; i++) {
       const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1], L = Math.hypot(bx - ax, bz - az);
-      if (!index.query((ax + bx) / 2, (az + bz) / 2, 1500)) continue;
+      if (index.about((ax + bx) / 2, (az + bz) / 2) > 1500) continue;
       for (let t = R() * 20; t < L; t += 14 + R() * 26) {
         if (R() < 0.45) continue;
         const side = R() < 0.5 ? 1 : -1, x = ax + (bx - ax) * t / L - (bz - az) / L * off * side, z = az + (bz - az) * t / L + (bx - ax) / L * off * side;
@@ -175,7 +175,7 @@ export function buildTrees({ land, streets, index, R, quality, extra = [], built
   // trim (keep the nearest-to-road first so the corridor is always dressed)
   const cap = max + extra.length * (quality.low ? 0.5 : 1);
   if (spots.length > cap) {
-    for (const s of spots) { const q = index.query(s[0], s[1], 3000); s[4] = q ? q.d : 1e9; }
+    for (const s of spots) s[4] = index.about(s[0], s[1]);
     spots.sort((a, b) => a[4] - b[4]); spots.length = cap | 0;
   }
   // ---------- far: impostor cards ----------

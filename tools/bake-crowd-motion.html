@@ -21,14 +21,14 @@ async function templates() {
   const UAL = { ual1: { crouch: 'Crouch_Idle_Loop', talkI: 'Idle_Talking_Loop', sitI: 'Sitting_Idle_Loop', sitT: 'Sitting_Talking_Loop', walkF: 'Walk_Formal_Loop', jab: 'Punch_Jab', cross: 'Punch_Cross', recoil: 'Hit_Chest', hitHead: 'Hit_Head', fall: 'Death01', idle2: 'Idle_Loop', roll: 'Roll', hop: 'Jump_Start', land: 'Jump_Land' },
     ual2: { eat: 'Consume', fold: 'Idle_FoldArms_Loop', no: 'Idle_No_Loop', railC: 'Idle_Rail_Call', rail: 'Idle_Rail_Loop', phoneI: 'Idle_TalkingPhone_Loop', carry: 'Walk_Carry_Loop', yes: 'Yes', hook: 'Melee_Hook', knock: 'Hit_Knockback', getup: 'LayToIdle' } };
   const [xb, list, extra, ual] = await Promise.all([
-    loader.loadAsync(ROOT + 'assets/models/Xbot.glb'),
+    loader.loadAsync(ROOT + 'tools/sources/Xbot.glb'),
     Promise.all(AVATARS.map((n) => loader.loadAsync(ROOT + `assets/models/crowd/${n}.glb`))),
     Promise.all(Object.entries(EXTRA).map(async ([k, [f, fps = 30, o]]) => {
-      const g = await loader.loadAsync(ROOT + `assets/anims/${f}.glb`);
+      const g = await loader.loadAsync(ROOT + `tools/sources/anims/${f}.glb`);
       return { k, scene: g.scene, clip: g.animations[0], fps, o };
     })),
     Promise.all(Object.entries(UAL).map(async ([f, m]) => {
-      const g = await loader.loadAsync(ROOT + `assets/anims/${f}.glb`);
+      const g = await loader.loadAsync(ROOT + `tools/sources/anims/${f}.glb`);
       const rest = g.animations.find((a) => a.name === 'A_TPose');
       return Object.entries(m).map(([k, n]) => ({ k, scene: g.scene, clip: g.animations.find((a) => a.name === n), rest }));
     })),

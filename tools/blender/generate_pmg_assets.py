@@ -436,7 +436,7 @@ MODULES = {"road_flyover":road,"riverbank_ghat":bank,"thela":thela,**VEHICLES}
 def options():
     argv = sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else []
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[2] / "assets" / "generated")
+    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1] / "sources" / "generated")
     parser.add_argument("--modules", nargs="+", choices=MODULES, default=list(MODULES))
     parser.add_argument("--size", type=int, default=2048, choices=(512,1024,2048))
     return parser.parse_args(argv)

@@ -15,6 +15,12 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 .hidden{display:none!important}
 #loading{position:fixed;inset:0;display:grid;place-items:center;font:700 14px var(--body);letter-spacing:.3em;color:#9aa;z-index:30;background:#05070b}
 #loading>div{text-align:center;letter-spacing:normal}
+#loading .load{width:min(420px,72vw)}
+#loading .mark{font:900 34px var(--disp);letter-spacing:.06em;color:#f4f8f7;font-style:italic}
+#loading .mark span{color:var(--acc)}
+#loading .bar{height:3px;margin:22px 0 12px;background:#1c262c;overflow:hidden;border-radius:2px}
+#loading .bar i{display:block;height:100%;background:var(--acc);transform:scaleX(0);transform-origin:0 50%;transition:transform .25s ease-out}
+#loadStage{font:600 11px var(--body);letter-spacing:.22em;text-transform:uppercase;color:#8a96a6}
 #loading button{margin-top:10px;padding:9px 18px;border:1px solid #87979b;background:#172228;color:#f4f8f7;font:inherit;cursor:pointer}
 #loading button:focus-visible{outline:2px solid #f4f8f7;outline-offset:3px}
 
@@ -91,7 +97,11 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="loading">LOADING GANGA PATH…</div>
+<div id="loading"><div class="load">
+  <div class="mark">GANGA <span>PATH</span></div>
+  <div class="bar"><i id="loadFill"></i></div>
+  <div id="loadStage">Loading</div>
+</div></div>
 
 <div id="start">
   <div class="kick">Patna, Bihar</div>

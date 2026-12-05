@@ -7,7 +7,7 @@ import { RGBELoader } from '../lib/addons/RGBELoader.js';
 const Q = new URLSearchParams(location.search);
 const r = new THREE.WebGLRenderer({ canvas: c, antialias: true, preserveDrawingBuffer: true }); r.setSize(innerWidth, innerHeight); r.toneMapping = THREE.ACESFilmicToneMapping;
 const s = new THREE.Scene(); s.background = new THREE.Color(0xb8c4cc);
-const pm = new THREE.PMREMGenerator(r); s.environment = pm.fromEquirectangular(await new RGBELoader().loadAsync('../assets/hdri/kloppenheim_06_puresky.hdr')).texture;
+const pm = new THREE.PMREMGenerator(r); s.environment = pm.fromEquirectangular(await new RGBELoader().loadAsync('./sources/kloppenheim_06_puresky.hdr')).texture;
 const d = new THREE.DirectionalLight(0xfff0dd, 3); d.position.set(5, 10, 6); s.add(d);
 const g = await new GLTFLoader().loadAsync('../assets/models/' + Q.get('glb') + '.glb');
 const box = new THREE.Box3().setFromObject(g.scene), size = box.getSize(new THREE.Vector3());

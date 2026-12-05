@@ -114,11 +114,46 @@ export class RoadIndex {
     for (let i = 0; i < c.n; i++) { const d = (c.x[i] - x) ** 2 + (c.z[i] - z) ** 2; if (d < bd) { bd = d; best = i; } }
     return best;
   }
+  // Rough distance in metres to the nearest road sample: for callers that only need to know whether the
+  // road is anywhere near, or to rank things by how close they are.
+  about(x, z) {
+    const f = this._distanceField(-1), fx = Math.floor((x - f.x0) / f.size), fz = Math.floor((z - f.z0) / f.size);
+    return fx >= 0 && fz >= 0 && fx < f.nx && fz < f.nz ? f.d[fx * f.nz + fz] : 1e9;
+  }
+  // Approximate distance from each 48 m cell to the nearest sample of one carriageway, or of either
+  // (two-pass chamfer transform; never less than the true distance between cell centres).
+  _distanceField(only = -1, size = 48, pad = 3400) {
+    const fields = this.fields ||= [];
+    if (fields[only + 1]) return fields[only + 1];
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const c of this.cws) for (let i = 0; i < c.n; i++) { x0 = Math.min(x0, c.x[i]); x1 = Math.max(x1, c.x[i]); z0 = Math.min(z0, c.z[i]); z1 = Math.max(z1, c.z[i]); }
+    x0 -= pad; z0 -= pad;
+    const nx = Math.ceil((x1 + pad - x0) / size), nz = Math.ceil((z1 + pad - z0) / size), d = new Float32Array(nx * nz).fill(1e9), diagonal = size * Math.SQRT2;
+    this.cws.forEach((c, ci) => { if (only < 0 || ci === only) for (let i = 0; i < c.n; i++) d[Math.floor((c.x[i] - x0) / size) * nz + Math.floor((c.z[i] - z0) / size)] = 0; });
+    const relax = (i, j, a, b, w) => { if (a >= 0 && b >= 0 && a < nx && b < nz && d[a * nz + b] + w < d[i * nz + j]) d[i * nz + j] = d[a * nz + b] + w; };
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) { relax(i, j, i - 1, j, size); relax(i, j, i, j - 1, size); relax(i, j, i - 1, j - 1, diagonal); relax(i, j, i - 1, j + 1, diagonal); }
+    for (let i = nx - 1; i >= 0; i--) for (let j = nz - 1; j >= 0; j--) { relax(i, j, i + 1, j, size); relax(i, j, i, j + 1, size); relax(i, j, i + 1, j + 1, diagonal); relax(i, j, i + 1, j - 1, diagonal); }
+    return fields[only + 1] = { size, pad, x0, z0, nx, nz, d };
+  }
   // nearest sample (optionally only of carriageway `only`) within radius; returns { c, ci, i, d, u, along }
   query(x, z, radius = 40, only = -1, out = {}) {
-    const cs = this.cell, r = Math.ceil(radius / cs), ix = Math.floor(x / cs), iz = Math.floor(z / cs);
+    // A wide search would visit thousands of empty cells. The coarse distance field says roughly how far
+    // the road is, so the search can stop early, or look only in the ring where the nearest sample must be.
+    let reach = radius, inner = 0;
+    if (radius > 120) {
+      const f = this._distanceField(only), fx = Math.floor((x - f.x0) / f.size), fz = Math.floor((z - f.z0) / f.size);
+      if (fx >= 0 && fz >= 0 && fx < f.nx && fz < f.nz) {
+        const about = f.d[fx * f.nz + fz];
+        inner = about / 1.09 - 1.5 * f.size;
+        if (inner > radius) return null;
+        reach = Math.min(radius, about + 1.5 * f.size);
+      } else if (radius < f.pad - 2 * f.size) return null;
+    }
+    const cs = this.cell, r = Math.ceil(reach / cs), ix = Math.floor(x / cs), iz = Math.floor(z / cs);
+    const skip = inner > cs * 3 ? (inner / cs - 1.5) ** 2 : -1;
     let bd = radius * radius, bc = -1, bi = -1;
     for (let a = -r; a <= r; a++) for (let b = -r; b <= r; b++) {
+      if (a * a + b * b < skip) continue;
       const list = this.map.get(this._key(ix + a, iz + b)); if (!list) continue;
       for (let k = 0; k < list.length; k += 2) {
         const ci = list[k]; if (only >= 0 && ci !== only) continue;

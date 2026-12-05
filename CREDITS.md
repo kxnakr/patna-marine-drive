@@ -25,7 +25,7 @@
 
   The vehicle shadow meshes are simplified silhouettes of the credited vehicle models. Tyre components on the Thar, Scorpio, Fortuner and truck have been regrouped around their authored wheel centres.
 
-  The previous low-detail cars are kept in `assets/models/cars/old/` and are no longer loaded. These are real car designs and brands, which is a trademark question even when the model licence allows reuse.
+  These are real car designs and brands, which is a trademark question even when the model licence allows reuse.
 
 ## People (Sketchfab, by ar.jethin)
 - Indian Man In Tshirt, CC BY 4.0
@@ -40,14 +40,14 @@
 All of these are decimated, and their animations are retargeted from the three.js Xbot (Mixamo clips). The runtime crowd meshes atlas the original wardrobe, skin and normal maps. The distant crowd atlas contains renders of these same avatars.
 
 ## Mocap animations (Sketchfab, CC BY 4.0)
-These are retargeted onto the avatars above; only the skeleton motion is used, re-exported to `assets/anims/`.
+These are retargeted onto the avatars above; only the skeleton motion is used, re-exported to `tools/sources/anims/` (the game loads the baked `assets/anims/crowd-motion.bin.gz`).
 - "Mr Man Talking hard", "Mr Man Talking On A Cell Phone", "Mr Man Talking Phone Pacing" and "Mr Man Walking" by instideal2019
 - "ExoGray SittingLaughing" by 624230018
 - "Kip Ridel - Sitting Idle" by pengudeus
 - "man sitting" by Ace-of_spades
 
 ## Quaternius Universal Animation Library (CC0)
-`assets/anims/ual1.glb` and `ual2.glb` are trimmed from it (Universal Animation Library 1 and 2, Standard, by Quaternius, CC0 1.0): rail lean, fold arms, eating, crouch, seated talk, formal walk, yes/no, phone idle, second idle loop (Idle_Loop), punches (Punch_Jab, Punch_Cross, Melee_Hook), hit reactions (Hit_Chest, Hit_Head), knock-back and fall (Hit_Knockback, Death01), get-up (LayToIdle), and the dive-roll used to dodge cars (Roll; Jump_Start and Jump_Land are baked as well). Fight footwork, the stance, lunges and the guard are procedural IK layered on these clips.
+`tools/sources/anims/ual1.glb` and `ual2.glb` are trimmed from it (Universal Animation Library 1 and 2, Standard, by Quaternius, CC0 1.0): rail lean, fold arms, eating, crouch, seated talk, formal walk, yes/no, phone idle, second idle loop (Idle_Loop), punches (Punch_Jab, Punch_Cross, Melee_Hook), hit reactions (Hit_Chest, Hit_Head), knock-back and fall (Hit_Knockback, Death01), get-up (LayToIdle), and the dive-roll used to dodge cars (Roll; Jump_Start and Jump_Land are baked as well). Fight footwork, the stance, lunges and the guard are procedural IK layered on these clips.
 
 ## Poly Haven (CC0)
 - Tree: tree_small_02 by Rico Cilliers (thinned LOD1)

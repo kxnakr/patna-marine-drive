@@ -44,6 +44,14 @@ export function loadRealMap() {
 export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const wet = { value: 0 };
   const t0 = performance.now();
+  // The build takes seconds. Between phases it reports where it is and lets the page draw, so the
+  // loading screen moves instead of freezing.
+  const phases = [];
+  const stage = async (label) => {
+    phases.push([label, Math.round(performance.now() - t0)]);
+    opts.progress?.(label, phases.length - 1);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  };
   const osm = opts.osm || await loadOSM();
   const R = rng(20251204);
   const W = { real: true, osm, obbs: [], grid: new Map(), circles: [], parked: [], nightSet: [], tick: [], lampPos: [], stallSpots: [], vendorSteam: [] };
@@ -53,6 +61,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const stream = new Streamer();
   const stats = W.stats = {};
 
+  await stage('Reading the map');
   // ---------- road model ----------
   const eb = new Carriageway(osm.road.eb, 1), wb = new Carriageway(osm.road.wb, -1);
   const cws = [eb, wb];
@@ -91,6 +100,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   // ---------- road ----------
   const riverSites = ghatSites(osm.poi.ghats, eb);   // [real-river] ghats on the river side
   const riverOpt = riverRoadOptions(riverSites);
+  await stage('Shaping the riverbank');
   // ---------- terrain + water ----------
   const land = new Land(osm.land);
   const terrain = new Terrain(land, 20);
@@ -98,7 +108,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const river = W.river = buildRiverside(scene, { land, terrain, eb, sites: riverSites, stream, quality });
   const groundMat = terrainMaterial(land);   // [rx-ground] PBR splat ground on the land classes (terrain.js)
   const jpLanding = (x, z) => osm.jpRail?.length && x > 4200 && z > -6100 && z < 300;
-  const keepTile = (x, z) => jpLanding(x, z) || !!index.query(x, z, 3200);
+  const keepTile = (x, z) => jpLanding(x, z) || index.about(x, z) < 3200;
   const groundMeshes = terrain.meshes(groundMat, 1000, keepTile, river.skipCell);
   for (const m of groundMeshes) {
     const { x, z } = m.geometry.boundingSphere.center;
@@ -108,6 +118,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   add(water.mesh);
   W.water = water.mesh.material;
 
+  await stage('Raising the city');
   // ---------- city ----------
   const streets = decodeStreets(osm.streets, new Set(osm.road.links.map(link => link.streetKey).filter(Boolean)));
   // Microsoft detections inside the river polygon are boats / sand-bar huts that fall in the water: drop them
@@ -169,6 +180,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   for (const m of signMeshes) { add(m); onNight((n) => { m.material.emissiveIntensity = n * 0.55; }); }
   Object.assign(stats, { osmBuildings: osmB.length, infill: fill.length, poiShops: extra.length, signs: signs.length, tanks: tanks.length, streets: streets.length, ghats: ghatZones.length });
 
+  await stage('Building flyovers and ramps');
   // ---------- junction ramps ----------
   // Compile bridges and road links together before placing supports.
   const RB = buildRealBridges({ osm, index, cws, terrain, land, quality, concMat, onNight, streets, wet });
@@ -237,12 +249,14 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const sGridQ = new SpatialGrid(50);
   for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; sGridQ.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz, s.cls]); }
 
+  await stage('Planting trees');
   // ---------- trees (parks, maidans, along streets, roadside) ----------
   const trees = buildTrees({ land, streets, index, citySide, occupiedBy: allB, R, quality, extra: citySideBits.treeSpots, built: citySideBits.built });
   if (trees) { add(trees.mesh); scene.add(trees.group); stats.trees = trees.count; }   // [rx-ground] near LOD group
 
   // ---------- named bridges: built above with the junction ramps (bridges-real.js, real-roads) ----------
 
+  await stage('Opening the road');
   // ---------- queries ----------
   // Choose the surface nearest the vehicle’s current height at grade-separated crossings.
   const q = {}, lq = {};
@@ -545,6 +559,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   stream.update(new THREE.Vector3(eb.x[0], 0, eb.z[0]), true);
   await groundSet().ready;   // [rx-ground] ground PBR arrays decoded before the first frame
   stats.buildMs = Math.round(performance.now() - t0);
+  stats.phases = phases;
   stats.roadKm = +(eb.len / 1000).toFixed(2);
   console.info('[realmap]', JSON.stringify(stats));
   return W;

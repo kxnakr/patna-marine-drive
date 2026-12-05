@@ -38,6 +38,15 @@ const profile = Q.get('q');
 const quality = { high: profile !== 'balanced' && profile !== 'low', low: profile === 'low', ultra: profile === 'ultra' };
 const requestedTraffic = Number(Q.get('traffic') ?? (REAL ? (quality.low ? 44 : 76) : quality.low ? 38 : 62));
 const perLane = Number.isFinite(requestedTraffic) ? Math.max(0, Math.min(144, Math.round(requestedTraffic))) : 58;
+// The loading bar: files first, then the phases of building the city. It only ever moves forward.
+const loadUI = { fill: document.getElementById('loadFill'), stage: document.getElementById('loadStage'), value: 0 };
+function loadProgress(fraction, label) {
+  loadUI.value = Math.max(loadUI.value, Math.min(1, fraction));
+  if (loadUI.fill?.isConnected) loadUI.fill.style.transform = `scaleX(${loadUI.value.toFixed(3)})`;
+  if (label && loadUI.stage?.isConnected && loadUI.stage.textContent !== label) loadUI.stage.textContent = label;
+}
+const FILES = 0.55;   // share of the bar given to downloads
+THREE.DefaultLoadingManager.onProgress = (url, loaded, total) => loadProgress(FILES * loaded / Math.max(total, 90), 'Loading Patna');
 function startupFailed(error) {
   const loading = document.getElementById('loading');
   if (loading) {
@@ -112,7 +121,8 @@ sun.shadow.bias = -0.00012; sun.shadow.normalBias = 0.04;
 scene.add(sun, sun.target);
 scene.fog = new THREE.FogExp2(0x0b1018, 0.002);
 
-const world = REAL ? await realmap.build(scene, quality, { osm: realmap.osm, infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1', sky: skyU }).catch(startupFailed) : buildWorld(scene, quality, skyU);
+loadProgress(FILES, 'Building the road');
+const world = REAL ? await realmap.build(scene, quality, { progress: (label, phase) => loadProgress(FILES + (1 - FILES) * .92 * phase / 6, label), osm: realmap.osm, infill: Q.get('fill') !== '0', forceInfill: Q.get('fill') === '1', sky: skyU }).catch(startupFailed) : buildWorld(scene, quality, skyU);
 const weather = createWeather(scene,quality);
 // rx-light: the grade runs on every preset except low; GTAO is half-res on high, full on ultra,
 // off on balanced/low. ?ao=0|1 overrides, P toggles it in game.
@@ -1014,6 +1024,7 @@ if (Q.has('capture')) {
     // one display frame of `seconds` through the real play path (blended poses, camera per frame)
     frame(seconds) { cameraInStep = false; drawFrame(seconds, advanceSimulation(seconds)); cameraInStep = true; } };
 } else {
+  loadProgress(.985, 'Starting the engine');
   // Resolve and upload the first visible frame while the loading screen is still up.
   updateCamera(.016);
   world.treeFocus(camera.position.x, camera.position.z);

@@ -10,15 +10,15 @@ const s = new THREE.Scene(); s.background = new THREE.Color(0x9aa4ad);
 s.add(new THREE.HemisphereLight(0xffffff, 0x445544, 2.2)); const d = new THREE.DirectionalLight(0xffffff, 2); d.position.set(2, 4, 3); s.add(d);
 const cam = new THREE.PerspectiveCamera(35, 2, 0.1, 100); cam.position.set(0, 1.2, 7.5); cam.lookAt(0, 0.9, 0);
 const L = new GLTFLoader();
-const xb = await L.loadAsync('../assets/models/Xbot.glb');
+const xb = await L.loadAsync('./sources/Xbot.glb');
 const Q = new URLSearchParams(location.search), clipName = Q.get('clip') || 'walk';
 let srcScene = xb.scene, src = xb.animations.find((a) => a.name === clipName);
 let rest = null;
-if (Q.get('anim')) { const g = await L.loadAsync('../assets/anims/' + Q.get('anim') + '.glb'); srcScene = g.scene; src = Q.get('clip') ? g.animations.find((a) => a.name === Q.get('clip')) : g.animations[0]; rest = g.animations.find((a) => a.name === 'A_TPose'); console.log('dur', src.duration, src.tracks.length); }
+if (Q.get('anim')) { const g = await L.loadAsync('./sources/anims/' + Q.get('anim') + '.glb'); srcScene = g.scene; src = Q.get('clip') ? g.animations.find((a) => a.name === Q.get('clip')) : g.animations[0]; rest = g.animations.find((a) => a.name === 'A_TPose'); console.log('dur', src.duration, src.tracks.length); }
 const names = ['man_tshirt', 'man_kurta', 'woman_saree', 'man_pattern', 'woman_office'];
 const mixers = [];
 for (let i = 0; i < names.length; i++) {
-  const g = await L.loadAsync(`../assets/models/${names[i]}.glb`);
+  const g = await L.loadAsync(`../assets/models/crowd/${names[i]}.glb`);
   const root = g.scene; root.position.x = (i - 2) * 1.2; s.add(root);
   const clip = retargetClip(root, srcScene, src, 30, { keepRoot: Q.has('root'), restClip: rest, hips: !Q.has('nohips') });
   const m = new THREE.AnimationMixer(root); m.clipAction(clip).play(); mixers.push(m);

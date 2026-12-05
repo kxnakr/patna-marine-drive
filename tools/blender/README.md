@@ -7,7 +7,7 @@ Run the script in a separate Blender process from the project folder.
   --python tools/blender/generate_pmg_assets.py
 ```
 
-The default builds six self-contained GLBs under `assets/generated`. The exporter evaluates the procedural surfaces into 2048×2048 base-color, roughness and tangent-space normal maps and embeds them in the GLBs. Draco compresses the mesh primitives. Blender models in metres with Z up and exports with glTF Y up. The road and riverbank origin is the assembly datum. Thela origin is the cart centre at pavement level.
+The default builds six self-contained GLBs under `tools/sources/generated`. The exporter evaluates the procedural surfaces into 2048×2048 base-color, roughness and tangent-space normal maps and embeds them in the GLBs. Draco compresses the mesh primitives. Blender models in metres with Z up and exports with glTF Y up. The road and riverbank origin is the assembly datum. Thela origin is the cart centre at pavement level.
 
 | Module | Contents |
 | --- | --- |
