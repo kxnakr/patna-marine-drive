@@ -264,10 +264,13 @@ export function buildLinks(links, tiles, terrainAt, network, islands, { streetSu
               let dx = blend(frames[i][0], frames[j][0], f) * side, dz = blend(frames[i][1], frames[j][1], f) * side;
               const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
               const fx = e[0] + dx * reach, fz = e[2] + dz * reach;
-              return [fx, Math.min(h, terrainAt(fx, fz)) - 0.3, fz];
+              const n = Math.hypot(1, BANK);
+              return [fx, Math.min(h, terrainAt(fx, fz)) - 0.3, fz, dx / n, BANK / n, dz / n];
             };
-            tiles.get(x, z, 'slope').quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
-              foot(f1, h1, gb), foot(f0, h0, ga), [ex, 1.5, ez]);
+            const bank = tiles.get(x, z, 'slope'), first = bank.count, foot0 = foot(f0, h0, ga), foot1 = foot(f1, h1, gb);
+            bank.quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top), foot1, foot0, [ex, 1.5, ez]);
+            // each cross-section has one normal, shared with the next step, so the bank is lit as a curved surface
+            if (bank.count > first) [foot0, foot1, foot1, foot0].forEach((f, k) => { bank.nor[(first + k) * 3] = f[3]; bank.nor[(first + k) * 3 + 1] = f[4]; bank.nor[(first + k) * 3 + 2] = f[5]; });
             if (top) concrete.quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
               at(edge * 1.06, f1, h1 - 0.25), at(edge * 1.06, f0, h0 - 0.25), [ex, 0, ez], null, dark);
           } else {

@@ -267,6 +267,13 @@ function applyNight() {
   skyU.uMoon.value.fromArray(ENV.moon.dir);
   skyU.uMoonLit.value = ENV.moon.illumination; skyU.uMoonCos.value = 2 * ENV.moon.illumination - 1;
   skyU.uCloud.value = ENV.cloud;
+  {
+    // the cloud layer rides the wind (windDir is where it blows from)
+    const now = performance.now() / 1000, dt = Math.min(.25, now - (applyNight.at ?? now)), to = (ENV.windDir + 180) * DEG;
+    applyNight.at = now;
+    const speed = (.0016 + .0009 * Math.min(12, ENV.windSpeed || 0)) * dt;
+    skyU.uCloudDrift.value.x -= Math.cos(to) * speed; skyU.uCloudDrift.value.y -= Math.sin(to) * speed;
+  }
   const moonUp = smoothstep(-1 * DEG, 8 * DEG, moonAlt);
   skyU.uStars.value = (1 - .45 * ENV.moon.illumination * moonUp) * (1 - .45 * ENV.haze);
   if (flash > 0 && lastFlash === 0) { // each strike lights a different part of the cloud deck
@@ -298,6 +305,7 @@ function applyNight() {
     sun.color.copy(moonColor);
   }
   sunDir.normalize();
+  if (sunAlt > -1.5 * DEG) skyU.uCloudSun.value.copy(sun.color).multiplyScalar(.35 + .65 * sunVis * (1 - cloudDim * .5));
   // visible sun disc: transmittance colour, fades out below the horizon and behind cloud/fog
   const discVis = smoothstep(-1.2 * DEG, .3 * DEG, sunAlt) * (1 - cloudDim * .9) * (1 - winter * .85) * (1 - n);
   const discPeak = Math.max(trans[0], 1e-4), discGain = .6 + .9 * Math.min(1, trans[1] / trans40[1]);

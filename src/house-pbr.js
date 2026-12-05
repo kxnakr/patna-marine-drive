@@ -53,7 +53,8 @@ export async function loadFacadePBR(quality = {}) {
 }
 
 const NOISE = `
-  float fHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  // (no sin of a large number: that loses its low bits a few kilometres from the origin and the noise turns blocky)
+  float fHash(vec2 p) { p = fract(p * vec2(.1031, .1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
   float fNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
     return mix(mix(fHash(i), fHash(i + vec2(1, 0)), f.x), mix(fHash(i + vec2(0, 1)), fHash(i + vec2(1, 1)), f.x), f.y); }`;
 
@@ -151,9 +152,13 @@ export function facadePatch(mat, mode, { ground = 0, storey = 3.1, plinth = 0.45
           ${nmap ? `vec4 n = fSN(4, fUV, fDX, fDY); fTn += (n.xyz * 2. - 1.) * vec3(1.4, 1.4, 1.) * wS; fA += mix(1., n.a, .8) * wS;` : 'fA += wS;'}
         }`}
         fCol += fAtl.rgb ${far ? '* fPaint' : ''} * wR; fTn += vec3(0., 0., 1.) * wR; fR += roughness * wR; fA += wR;
-        ${far ? `if (fHz > .5) {   // far roofs: weathered grey RCC with black algae patches
+        ${far ? `if (fHz > .5) {   // far roofs: flat cement terraces, each house its own shade, with a few damp stains
           vec4 a = fSA(3, fW * .5, fDX * .5, fDY * .5);
-          fCol = mix(vec3(.30, .29, .27), a.rgb, .5) * mix(1., .45, smoothstep(.5, .8, fNoise(vPW.xz * .35)));
+          float tone = fNoise(vPW.xz * .031 + 4.1);
+          vec3 slab = mix(vec3(.40, .385, .36), vec3(.60, .575, .53), tone);
+          slab = mix(slab, fPaint * .78, .22 * step(.62, fNoise(vPW.xz * .019 + 8.)));   // some terraces are painted
+          float stain = smoothstep(.45, .9, fNoise(vPW.xz * .09 + 9.));
+          fCol = slab * mix(vec3(1.), a.rgb / max(vec3(.05), uFMean[3]), .3 * (1. - smoothstep(.02, .12, length(fDX) + length(fDY)))) * mix(1., .78, stain);
         }` : ''}
         fTN = normalize(fTn); fRg = fR; fAO = fA;
         // ---- monsoon algae: black streaks hanging from every slab line and window sill
@@ -174,7 +179,7 @@ export function facadePatch(mat, mode, { ground = 0, storey = 3.1, plinth = 0.45
         ${wall ? 'fAlg += fAtl.a * (.55 + .45 * fN1);' : ''}
         fAlg *= (1. - fHz) * fG * (.45 + .7 * fArea);
         // flat roofs and slab tops: black algae and dust patches
-        fAlg += fHz * step(0., fNw.y) * smoothstep(.45, .85, fNoise(vPW.xz * .45 + 3.)) * .55;
+        fAlg += fHz * step(0., fNw.y) * smoothstep(.5, .95, fNoise(vPW.xz * .2 + 3.)) * ${far ? '.14' : '.4'};
         fCol = mix(fCol, fCol * vec3(.2, .21, .18), clamp(fAlg, 0., .85));
         // ---- rising damp with a salt tide line, mud splashed at the foot
         float fDh = .35 + .5 * fNoise(vec2(fW.x * .55, 3.7)) + .12 * fNoise(vec2(fW.x * 3., 1.1));

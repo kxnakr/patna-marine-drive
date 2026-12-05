@@ -51,7 +51,15 @@ export function impostorMaterial(key, color = 0xffffff) {
         #endif
         mvPosition = viewMatrix * modelMatrix * mvPosition;
         gl_Position = projectionMatrix * mvPosition;`)
-      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 0.45, 1.0);');
+      // one normal for every card whatever its yaw: mostly up, leaning to the viewer, so a stand of trees is lit evenly
+      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);')
+      .replace('#include <defaultnormal_vertex>', `
+        #ifdef USE_INSTANCING
+          vec2 nd = normalize(cameraPosition.xz - instanceMatrix[3].xz + vec2(.00001));
+          vec3 transformedNormal = normalize((viewMatrix * vec4(nd.x * .4, .92, nd.y * .4, 0.)).xyz);
+        #else
+          vec3 transformedNormal = normalize(normalMatrix * objectNormal);
+        #endif`);
   };
   im.customProgramCacheKey = () => 'neemImp' + key;
   return im;
@@ -113,7 +121,8 @@ export function foliageMaterial(key, wind = 1, fade = false) {
         float sway = sin(uWind * 1.3 + wp0.x * .21 + position.y * .35) * .5 + sin(uWind * 2.9 + wp0.z * .17 + position.x) * .25;
         transformed.xz += vec2(.7, .5) * sway * .012 * ${wind.toFixed(2)} * max(position.y, 0.);${fade ? '\n        vFade = fade;' : ''}`);
     // leaf cards: keep the bent crown normals on both faces
-    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
+    // light passes through a crown: the normal leans toward the sun so the far side is dim, not black
+    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);\n#if NUM_DIR_LIGHTS > 0\nnormal = normalize(normal + directionalLights[0].direction * .8);\n#endif');
     if (fade) sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vFade;')
       .replace('#include <map_fragment>', 'if (vFade < 1. && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) > vFade) discard;\n#include <map_fragment>');
   };
@@ -183,7 +192,7 @@ export function buildTrees({ land, streets, index, R, quality, extra = [], built
   }
   // ---------- far: impostor cards ----------
   const n = spots.length;
-  const mesh = new THREE.InstancedMesh(impostorCard(), impostorMaterial('real', 0xa3ab92), n);
+  const mesh = new THREE.InstancedMesh(impostorCard(), impostorMaterial('real', 0xc2cca8), n);
   mesh.frustumCulled = false; mesh.name = 'tree impostors';
   const M = [], tint = [], cc = new THREE.Color();
   spots.forEach(([x, z, s, y], i) => {
@@ -197,7 +206,7 @@ export function buildTrees({ land, streets, index, R, quality, extra = [], built
   const canopy = new THREE.InstancedMesh(canopyGeometry(CLUSTERS, BASE, 2.6), foliageMaterial('tree', 1, true), K);
   const fade = new THREE.InstancedBufferAttribute(new Float32Array(K).fill(1), 1); fade.setUsage(THREE.DynamicDrawUsage);
   canopy.geometry.setAttribute('fade', fade);
-  canopy.count = 0; canopy.castShadow = true; canopy.receiveShadow = true; canopy.frustumCulled = false;
+  canopy.count = 0; canopy.castShadow = true; canopy.receiveShadow = false; canopy.frustumCulled = false;
   canopy.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: treeTextures().cards, alphaTest: 0.45 });
   group.add(canopy);
   let wood = [], last = null, lastF = [1e9, 1e9];

@@ -84,6 +84,19 @@ export class RiverModel {
     // signed distance to the polygon edge: + in the water, - on land
     const D = this.D = new Float32Array(N);
     for (let k = 0; k < N; k++) D[k] = water[k] ? dL[k] : -dW[k];
+    // the mask has 8 m cells, so its edge is a staircase and so is every contour of the distance:
+    // two box blurs round the steps off into a natural bank line
+    const tmp = new Float32Array(N);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < NX; i++) for (let j = 0; j < NZ; j++) {
+        let s = 0, n = 0; for (let b = Math.max(0, j - 2); b <= Math.min(NZ - 1, j + 2); b++) { s += D[i * NZ + b]; n++; }
+        tmp[i * NZ + j] = s / n;
+      }
+      for (let i = 0; i < NX; i++) for (let j = 0; j < NZ; j++) {
+        let s = 0, n = 0; for (let a = Math.max(0, i - 2); a <= Math.min(NX - 1, i + 2); a++) { s += tmp[a * NZ + j]; n++; }
+        D[i * NZ + j] = s / n;
+      }
+    }
     // ---- heights
     const H = this.H = new Float32Array(N);
     for (let i = 0; i < NX; i++) for (let j = 0; j < NZ; j++) {

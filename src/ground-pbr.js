@@ -13,9 +13,9 @@ export const LAYERS = [
   ['brown_mud_02', 1.5, [0.95, 0.93, 0.9]],                   // 2 damp mud
   ['dense_sand', 1.8, [1.02, 1.0, 0.96]],                     // 3 river sand
   ['damp_beach_sand', 2.0, [0.9, 0.88, 0.85]],                // 4 wet sand at the waterline
-  ['sparse_grass', 2.0, [1.35, 1.32, 0.92]],                   // 5 patchy grass
+  ['sparse_grass', 2.0, [1.15, 1.2, 0.9]],                   // 5 patchy grass
   ['farm_soil', 2.0, [1.08, 1.0, 0.92]],                      // 6 tilled field soil
-  ['withered_grass', 2.0, [0.98, 0.94, 0.82]],                  // 7 dry straw grass
+  ['withered_grass', 2.0, [0.92, 1.02, 0.74]],                  // 7 dry straw grass
 ];
 export const L = { DIRT: 0, CRACK: 1, DAMP: 2, SAND: 3, WET: 4, GRASS: 5, FIELD: 6, STRAW: 7 };
 const RES = 1024;
@@ -107,6 +107,11 @@ const SPLAT_GLSL = `
       vec2 s2 = sn.xy * 2. - 1.;
       vec3 sw = xf ? vec3(0., -s2.y, s2.x) : vec3(s2.x, -s2.y, 0.);
       a = mix(a, sa, side); r = mix(r, sn.z, side); nW = mix(nW, sw, side);
+    }
+    // the grass scan is a dry olive brown: keep its blades and shading, give it a living green
+    if (k == 5) {
+      float dry = gNoise(wp.xz * .023 + 31.) * .6 + gNoise(wp.xz * .19 + 3.) * .4;
+      a.rgb = mix(a.rgb, mix(vec3(.56, 1.02, .34), vec3(.95, .98, .42), smoothstep(.35, .8, dry)) * dot(a.rgb, vec3(.3, .59, .11)) * 1.5, .72);
     }
     a.rgb *= gTint[k];
   }

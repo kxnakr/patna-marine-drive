@@ -196,12 +196,14 @@ export function screenEffects(renderer, compact, force, options = {}) {
         }
       }
       color += texture2D(glow, uv).rgb * (bloom / ${BLOOM_LEVELS}.) / exposure;
-      // camera white balance: a touch warm, and slightly less saturated than the renderer
-      float luma = dot(color, vec3(.2126, .7152, .0722));
-      color = mix(color, mix(vec3(luma), color, .92) * vec3(1.025, 1., .965), grade);
+      // camera white balance: a touch warm
+      color = mix(color, color * vec3(1.025, 1., .965), grade);
       color = toneMap(color);
-      // gentle phone-style S-curve on the display-referred image
-      color = mix(color, color * color * (3. - 2. * color), .16 * grade);
+      // AgX leaves the picture flat: an S-curve for contrast, then colour brought back, the muted colours most
+      color = mix(color, color * color * (3. - 2. * color), .3 * grade);
+      float luma = dot(color, vec3(.2126, .7152, .0722));
+      float chroma = max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
+      color = max(vec3(0.), mix(vec3(luma), color, 1. + grade * (.06 + .16 * (1. - smoothstep(0., .5, chroma)))));
       color = mix(color * 12.92, 1.055 * pow(color, vec3(1. / 2.4)) - .055, step(vec3(.0031308), color));
       gl_FragColor = vec4(color, dot(color, vec3(.299, .587, .114)));
     }`, uniforms);

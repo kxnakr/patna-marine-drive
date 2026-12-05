@@ -107,9 +107,9 @@ export function riverSurface(normalMap, sky, shore, depth = null) {
           // the slope variance the mip chain averages away goes into roughness: far water = broad soft glint
           waterRough = clamp(sqrt(0.0036 + fp * 0.010 * wind + 0.0025 * gust), 0.06, 0.32);
           // ---- body: opaque silt, colour from depth (sand under the first hand-span, then turbid khaki)
-          vec3 silt = mix(vec3(0.235, 0.196, 0.134), vec3(0.186, 0.180, 0.124), smoothstep(0.35, 0.7, plume));   // brown <-> green-grey
+          vec3 silt = mix(vec3(0.205, 0.190, 0.130), vec3(0.128, 0.160, 0.118), smoothstep(0.3, 0.7, plume));   // silt brown <-> river green
           silt *= 0.86 + 0.28 * streak;
-          silt = mix(silt, vec3(0.135, 0.124, 0.090), smoothstep(1.0, 5.5, depth) * 0.5);   // deep channel, darker
+          silt = mix(silt, vec3(0.070, 0.100, 0.085), smoothstep(1.0, 5.5, depth) * 0.62);   // deep channel: darker and greener
           vec3 bed = vec3(0.215, 0.178, 0.125);         // wet sand seen through ~10 cm of muddy water
           vec3 body = mix(bed, silt, 1.0 - exp(-max(depth, 0.0) * 9.0));
           body = mix(body, vec3(0.075, 0.074, 0.050), puddle);

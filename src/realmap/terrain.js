@@ -92,15 +92,16 @@ export function landTexture(land) {
 // [rx-ground] Photo-real ground on the land raster: each land class gives weights for the eight PBR
 // layers of ground-pbr.js (dirt, cracked silt, damp mud, sand | wet sand, grass, field soil, straw),
 // broken up by noise so patches of grass, cracked pans and damp hollows have height-blended edges.
+// (weights are stored in 8-bit textures: keep every value within 0..1)
 const CLASS_W = [
-  [0.8, 0.35, 0.2, 0, 0, 0.75, 0, 0.5],    // 0 city ground: trodden earth with grass wherever nobody walks
+  [0.5, 0.18, 0.12, 0, 0, 1, 0, 0.42],     // 0 city ground: trodden earth with grass wherever nobody walks
   [0, 0, 1, 0.2, 0.5, 0, 0, 0],            // 1 river bed
   [0, 0, 0, 1, 0, 0, 0, 0.05],             // 2 sand
-  [0.35, 0.1, 0, 0.1, 0, 0.6, 0, 0.7],     // 3 wild grass / scrub
+  [0.18, 0.05, 0, 0.05, 0, 1, 0, 0.55],    // 3 wild grass / scrub
   [0.15, 0, 0, 0, 0, 0.9, 0, 0.45],        // 4 park
   [0.6, 0.15, 0, 0, 0, 0.35, 0, 0.6],      // 5 pitch / maidan (dusty, worn)
-  [0.1, 0, 0, 0, 0, 0.3, 1, 0.15],         // 6 farmland
-  [0.5, 0.1, 0, 0, 0, 0.6, 0, 0.35],       // 7 campus
+  [0.1, 0, 0, 0, 0, 1.0, 0.75, 0.15],      // 6 farmland: winter crop with bare tilled patches
+  [0.4, 0.08, 0, 0, 0, 0.9, 0, 0.35],      // 7 campus
   [0.3, 0, 0, 0, 0, 0.5, 0, 0.6],          // 8 cemetery
 ];
 const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
