@@ -176,7 +176,7 @@ traffic.warmModel = async (model) => {
 };
 const hud = new HUD();
 const police = REAL ? null : new Police(scene,traffic);
-if (REAL) hud.minimap = (px, pz, heading, tr, pk) => world.drawMinimap(hud.mg, hud.map.width, px, pz, heading, tr, pk);
+if (REAL) hud.minimap = (px, pz, heading, tr, pk) => world.drawMinimap(hud.mg, hud.mapSize, px, pz, heading, tr, pk);
 const sound = new Sound();
 
 // env-life: lights, crowd presence / weather behaviour, traffic and grip follow ENV
@@ -856,7 +856,7 @@ function step(dt, draw = true) {
   if (mapClock <= 0) {
     mapClock = 1 / 20;
     hud.minimap(focus.x, focus.z, mode === 'car' ? camS.yaw : camS.yaw + camS.uYaw, traffic, parked.filter((p) => p !== car || mode === 'foot'), walker, police?.active);
-    fullmap.hudTick(hud.mg, hud.map.width, focus.x, focus.z, mode === 'car' ? camS.yaw : camS.yaw + camS.uYaw);
+    fullmap.hudTick(hud.mg, hud.mapSize, focus.x, focus.z, mode === 'car' ? camS.yaw : camS.yaw + camS.uYaw);
   }
   if (sound.on) sound.ambience(focus, camS.yaw + camS.uYaw, mode === 'car', world.vendorSteam || [],
     traffic.near(focus.x,focus.z,95,ambientNear));

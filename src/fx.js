@@ -151,7 +151,7 @@ export class LifeFX {
     for (const d of this.L.drift) {
       if (!A.veh[d.car]) continue;
       const v = new PlayerVehicle(scene, 'suv', d.car);
-      v.spot?.removeFromParent(); v.spot?.target?.removeFromParent?.(); v.beam?.removeFromParent();
+      v.beam?.removeFromParent();
       v.setDriven(true);
       // tyre marks: a worn ring on the sand, draped on the ground
       const rg = new THREE.RingGeometry(d.r - 1.5, d.r + 1.5, 96, 1); rg.rotateX(-Math.PI / 2);
@@ -231,7 +231,7 @@ export class LifeFX {
         loadHi(d.car).then(() => {
           if (!A.veh[d.car].hi) return;
           const next = new PlayerVehicle(this.scene, 'suv', d.car);
-          next.spot.removeFromParent(); next.spot.target.removeFromParent(); next.beam.removeFromParent();
+          next.beam.removeFromParent();
           next.setDriven(true);
           for (const key of ['x', 'y', 'z', 'yaw', 'vx', 'vz', 'vf', 'steerAngle', 'travel', 'pitch', 'roll']) next[key] = v[key];
           next.group.visible = v.group.visible;

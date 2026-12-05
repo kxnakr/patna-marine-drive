@@ -1,9 +1,26 @@
 // The same mapped link graph supplies the mesh, height queries and junction boundaries.
 import * as THREE from 'three';
 import { roadFrame, STREET_WIDTHS } from './network.js';
+import { pier } from './road.js';
+
+const SLAB = 1.15;   // depth of an elevated link's deck slab
+const BANK = 1.7;    // run per metre of fall on an earth bank
 
 const blend=(a,b,t)=>a+(b-a)*t;
 const pair=flat=>Array.from({length:flat.length/2},(_,i)=>[flat[i*2],flat[i*2+1]]);
+
+// Stretches of a link between consecutive ground-level joins. Where the link is a street (it has a street
+// class), the baked street surface covers these and the link's own ribbon is left out there. The same
+// rule is applied by tools/osm/streetmesh.mjs when it adds those stretches to the street union.
+export function groundSpans(joins) {
+  const spans=[]; let from=-1;
+  for(const [i,type] of [...joins].sort((a,b)=>a[0]-b[0])){
+    if(type!=='ground'){from=-1;continue;}
+    if(from>=0){ if(spans.length&&spans.at(-1)[1]===from) spans.at(-1)[1]=i; else spans.push([from,i]); }
+    from=i;
+  }
+  return spans;
+}
 
 export function decodeLinks(records, terrainAt, bridgeHeight, mainHeight) {
   const points=new Map();
@@ -28,7 +45,8 @@ export function decodeLinks(records, terrainAt, bridgeHeight, mainHeight) {
     const laneWidth = Math.max(1, r.lanes) * 1.75 + 0.75;
     const surfaceWidth = r.embankment ? 0 : (STREET_WIDTHS[r.streetClass] || 0) / 2;
     const hw = Math.max(laneWidth, surfaceWidth);
-    return {...r,p,s,hw,nodes,nodeIds:r.nodes||[],junctionNodes:new Set(r.nodes),joins,mainConnection:joins.some(([,type])=>type==='main')};
+    return {...r,p,s,hw,nodes,nodeIds:r.nodes||[],junctionNodes:new Set(r.nodes),joins,mainConnection:joins.some(([,type])=>type==='main'),
+      streetSpans:r.streetKey&&r.streetClass!=null&&!r.br?groundSpans(joins):[]};
   });
 
   // Fit heights across the whole connected network. A split in the OSM way never makes a
@@ -166,7 +184,9 @@ function hull(points) {
   return half(points).concat(half(points.slice().reverse()));
 }
 
-export function buildLinks(links, tiles, terrainAt, network, islands) {
+// streetSurface: the baked street union is drawn, so ground-level street stretches and the wedge fills at
+// junctions with streets are left to it. streetAt(x, z) tells whether a street passes within reach.
+export function buildLinks(links, tiles, terrainAt, network, islands, { streetSurface = false, streetAt = () => false } = {}) {
   const asphalt = new THREE.Color(0x5d5e61), wall = new THREE.Color(0xa9a59c), dark = new THREE.Color(0x85827c);
   const joins = new Map(), islandLinks = new Set(islands.map(island => island.link));
   for (const island of islands) buildIsland(island, tiles, terrainAt);
@@ -174,11 +194,16 @@ export function buildLinks(links, tiles, terrainAt, network, islands) {
     const frames = roadFrame(l.p), hw = l.hw, last = l.p.length - 1;
     const p = (i, u, y) => [l.p[i][0] + frames[i][0] * u, y, l.p[i][1] + frames[i][1] * u];
     const asphaltHeight = 0.008 + (l.id % 139) * 0.00005;
-    const marked = l.embankment || l.marked;
+    // ramps and slip roads carry edge lines and lane dashes like the carriageway they leave
+    const marked = l.embankment || l.marked || l.s[last] > 60;
+    // ways that stand on piers; everything else that climbs is built on fill
+    const elevated = !!l.br || (!l.embankment && /elevated|flyover|setu|bridge/i.test(l.n || ''));
     const laneData = marked ? new THREE.Color(hw / 16, l.ow ? 0 : 1, l.lanes / 8) : asphalt;
+    const onStreet = (i, j) => streetSurface && l.streetSpans.some(([a, b]) => i >= a && j <= b);
     for (const i of [0, last]) {
       const id = l.nodeIds[i];
       if (id == null || !l.endConnected[Number(i === last)]) continue;
+      if (streetSurface && (onStreet(i, i) || (Math.abs(l.y[i] - terrainAt(...l.p[i])) < 0.3 && streetAt(...l.p[i])))) continue;
       if (!joins.has(id)) joins.set(id, []);
       const y = l.y[i] + 0.006;
       joins.get(id).push([p(i, -hw, y), p(i, hw, y)]);
@@ -186,7 +211,7 @@ export function buildLinks(links, tiles, terrainAt, network, islands) {
     const island = islandLinks.has(l) ? islands.find(candidate => candidate.link === l) : null;
     for (let i = 0; i < last; i++) {
       const j = i + 1, length = l.s[j] - l.s[i];
-      if (length < 0.08) continue;
+      if (length < 0.08 || onStreet(i, j)) continue;
       const y0 = l.y[i] + asphaltHeight, y1 = l.y[j] + asphaltHeight;
       const [ax, az] = l.p[i], [bx, bz] = l.p[j], mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
       const uv = marked ? [[-hw, l.s[i]], [hw, l.s[i]], [hw, l.s[j]], [-hw, l.s[j]]] : null;
@@ -198,49 +223,72 @@ export function buildLinks(links, tiles, terrainAt, network, islands) {
         const x = blend(ax, bx, mid), z = blend(az, bz, mid), y = blend(y0, y1, mid);
         const ga = terrainAt(blend(ax, bx, f0), blend(az, bz, f0));
         const gb = terrainAt(blend(ax, bx, f1), blend(az, bz, f1));
-        if (Math.max(blend(y0, y1, f0) - ga, blend(y0, y1, f1) - gb) < 1) continue;
+        const h0 = blend(y0, y1, f0), h1 = blend(y0, y1, f1), rise = Math.max(h0 - ga, h1 - gb);
+        if (rise < 0.1) continue;
         const concrete = tiles.get(x, z, 'conc');
-        const crossing = !network.check(x, z, hw, (ga + gb) * 0.5 + 0.1, y - 0.3, l);
-        const deck = l.br || crossing;
+        const raised = rise >= 1;
+        const crossing = raised && !network.check(x, z, hw, (ga + gb) * 0.5 + 0.1, y - 0.3, l);
+        const deck = raised && (elevated || crossing);
         const at = (u, f, height) => [blend(ax + frames[i][0] * u, bx + frames[j][0] * u, f),
           height, blend(az + frames[i][1] * u, bz + frames[j][1] * u, f)];
-        const h0 = blend(y0, y1, f0), h1 = blend(y0, y1, f1), s = l.s[i] + mid * length;
+        const s = l.s[i] + mid * length;
         const mouth = !l.embankment && ((l.endConnected[0] && s < 5) || (l.endConnected[1] && l.s[last] - s < 5));
         for (const side of [-1, 1]) {
           const edge = hw * side;
-          const ex = blend(frames[i][0], frames[j][0], mid) * side;
-          const ez = blend(frames[i][1], frames[j][1], mid) * side;
+          let ex = blend(frames[i][0], frames[j][0], mid) * side, ez = blend(frames[i][1], frames[j][1], mid) * side;
+          const scale = Math.hypot(ex, ez) || 1; ex /= scale; ez /= scale;
           if (island && (island.x - x) * ex + (island.z - z) * ez > 0) continue;
           const open = mouth || network.surfaceAt(x + ex * hw, z + ez * hw, y, l, 0.65);
-          const top = open ? 0 : 0.86;
-          if (!open) {
+          const top = open || !raised ? 0 : 0.86;
+          if (top) {
             concrete.quad(at(edge, f0, h0), at(edge, f1, h1), at(edge, f1, h1 + top),
               at(edge, f0, h0 + top), [-ex, 0, -ez], null, wall);
             concrete.quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
               at(edge, f1, h1 + top), at(edge, f0, h0 + top), [0, 1, 0], null, wall);
           }
-          concrete.quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
-            at(edge * 1.06, f1, deck ? h1 - 1.4 : gb - 0.3),
-            at(edge * 1.06, f0, deck ? h0 - 1.4 : ga - 0.3), [ex, 0, ez], null, dark);
+          if (deck) {
+            // slab edge of a span on piers
+            concrete.quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
+              at(edge * 1.06, f1, h1 - SLAB), at(edge * 1.06, f0, h0 - SLAB), [ex, 0, ez], null, dark);
+            continue;
+          }
+          if (open) continue;
+          // An earth bank falls away from the road edge. Where the bank would bury another road, or the
+          // way is a walled approach ramp, the side is a retaining wall instead.
+          const run = (rise + 0.3) * BANK, mx = x + ex * (hw * 1.06 + run * 0.55), mz = z + ez * (hw * 1.06 + run * 0.55);
+          const bank = !l.embankment && network.check(mx, mz, Math.max(1, run * 0.45), terrainAt(mx, mz) + 0.1, y - rise * 0.45, l);
+          if (bank) {
+            // the foot is placed along each vertex's own cross-section, so neighbouring steps share it exactly
+            const foot = (f, h, g) => {
+              const e = at(edge * 1.06, f, h), reach = (h - g + 0.3) * BANK;
+              let dx = blend(frames[i][0], frames[j][0], f) * side, dz = blend(frames[i][1], frames[j][1], f) * side;
+              const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
+              const fx = e[0] + dx * reach, fz = e[2] + dz * reach;
+              return [fx, Math.min(h, terrainAt(fx, fz)) - 0.3, fz];
+            };
+            tiles.get(x, z, 'slope').quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
+              foot(f1, h1, gb), foot(f0, h0, ga), [ex, 1.5, ez]);
+            if (top) concrete.quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
+              at(edge * 1.06, f1, h1 - 0.25), at(edge * 1.06, f0, h0 - 0.25), [ex, 0, ez], null, dark);
+          } else {
+            concrete.quad(at(edge * 1.06, f0, h0 + top), at(edge * 1.06, f1, h1 + top),
+              at(edge * 1.06, f1, gb - 0.3), at(edge * 1.06, f0, ga - 0.3), [ex, 0, ez], null, dark);
+          }
         }
-        if (deck) concrete.quad(at(-hw * 1.06, f0, h0 - 1.4), at(hw * 1.06, f0, h0 - 1.4),
-          at(hw * 1.06, f1, h1 - 1.4), at(-hw * 1.06, f1, h1 - 1.4), [0, -1, 0], null, dark);
+        if (deck) concrete.quad(at(-hw * 1.06, f0, h0 - SLAB), at(hw * 1.06, f0, h0 - SLAB),
+          at(hw * 1.06, f1, h1 - SLAB), at(-hw * 1.06, f1, h1 - SLAB), [0, -1, 0], null, dark);
       }
     }
-    // Sample by distance, so spacing does not depend on how many nodes OSM has.
-    if (l.br) for (let s = 14, k = 0; s < l.s[last] - 5; s += 24) {
+    // Piers under an elevated way, spaced by distance so they do not depend on how many nodes OSM has.
+    if (elevated) for (let s = 14, k = 0; s < l.s[last] - 5; s += 24) {
       while (l.s[k + 1] < s) k++;
       const u = (s - l.s[k]) / (l.s[k + 1] - l.s[k]);
       const x = blend(l.p[k][0], l.p[k + 1][0], u), z = blend(l.p[k][1], l.p[k + 1][1], u);
-      const base = terrainAt(x, z) - 0.35, top = blend(l.y[k], l.y[k + 1], u) - 1.4;
-      if (top - base < 2 || !network.support(x, z, 0.99, base, top, l)) continue;
-      const concrete = tiles.get(x, z, 'conc'), r = 0.67;
-      for (const side of [-1, 1]) {
-        concrete.quad([x + r * side, base, z - r], [x + r * side, base, z + r],
-          [x + r * side, top, z + r], [x + r * side, top, z - r], [side, 0, 0], null, dark);
-        concrete.quad([x - r, base, z + r * side], [x + r, base, z + r * side],
-          [x + r, top, z + r * side], [x - r, top, z + r * side], [0, 0, side], null, dark);
-      }
+      const base = terrainAt(x, z) - 0.35, top = blend(l.y[k], l.y[k + 1], u) - SLAB;
+      if (top - base < 2.4 || !network.support(x, z, 0.99, base, top, l)) continue;
+      const nx = blend(frames[k][0], frames[k + 1][0], u), nz = blend(frames[k][1], frames[k + 1][1], u);
+      pier(tiles.get(x, z, 'conc'), x, z, Math.atan2(nx, nz), base, top, wall, dark,
+        { r: Math.min(0.85, hw * 0.24), cap: Math.max(1.4, hw * 0.82), neck: Math.min(1.05, hw * 0.3), depth: 0.8, height: 1.05, pads: hw * 0.5 });
     }
   }
   // Fill the wedges between the cross-sections of ways ending on one OSM node.

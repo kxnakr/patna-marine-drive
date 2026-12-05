@@ -20,11 +20,19 @@ async function image(name) {
   return { w: img.width, h: img.height, data: out };
 }
 
+// A gzipped binary bake (tools/osm/), or null when the file has not been built.
+async function packed(name) {
+  const r = await fetch(BASE + name);
+  if (!r.ok) return null;
+  return new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
 export async function loadOSM() {
-  const [road, buildings, streets, poi, bridges, land, landImg] = await Promise.all([
+  const [road, buildings, streets, poi, bridges, land, landImg, streetMesh] = await Promise.all([
     json('road.json'), json('buildings.json'), json('streets.json'), json('poi.json'), json('bridges.json'), json('land.json'), image('land.png'),
+    packed('streetmesh.bin.gz'),
   ]);
-  return { road, buildings: buildings.b, streets: streets.s, poi, bridges: bridges.bridges, jpRail: bridges.jpRail, land: { ...land, img: landImg } };
+  return { road, buildings: buildings.b, streets: streets.s, poi, bridges: bridges.bridges, jpRail: bridges.jpRail, land: { ...land, img: landImg }, streetMesh };
 }
 
 // The baked street export stores endpoints in decimetres. This gives a stable

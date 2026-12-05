@@ -115,26 +115,27 @@ export function buildRoadPiers(cws, network, terrainAt, tileSize = 500) {
   return tiles;
 }
 
-function pier(b, x, z, yaw, bot, top, c1, c2) {
+export function pier(b, x, z, yaw, bot, top, c1, c2, size = {}) {
   // a rounded column (12 sides) under each carriageway with a hammerhead cap that tapers under the girder
   // local frame: a along the normal (across the road), w along the road
   const nx = Math.sin(yaw), nz = Math.cos(yaw), tx = nz, tz = -nx;
   const pt = (a, w, y) => [x + nx * a + tx * w, y, z + nz * a + tz * w];
-  const capH = 1.3, r = 0.95, SIDES = 12;
+  const capH = size.height ?? 1.3, r = size.r ?? 0.95, SIDES = 12;
   for (let k = 0; k < SIDES; k++) {
     const a0 = k / SIDES * Math.PI * 2, a1 = (k + 1) / SIDES * Math.PI * 2, am = (a0 + a1) / 2;
     const n = [nx * Math.cos(am) + tx * Math.sin(am), 0, nz * Math.cos(am) + tz * Math.sin(am)];
     b.quad(pt(Math.cos(a0) * r, Math.sin(a0) * r, bot), pt(Math.cos(a1) * r, Math.sin(a1) * r, bot), pt(Math.cos(a1) * r, Math.sin(a1) * r, top - capH), pt(Math.cos(a0) * r, Math.sin(a0) * r, top - capH), n, null, c2);
   }
   // hammerhead: wide at the top (bearings for the girder), narrowing to the column
-  const cw = 3.8, cb = 1.25, cd = 0.95;
+  const cw = size.cap ?? 3.8, cb = size.neck ?? 1.25, cd = size.depth ?? 0.95;
   for (const s of [-1, 1]) {
     b.quad(pt(-cb, s * cd, top - capH), pt(cb, s * cd, top - capH), pt(cw, s * cd, top), pt(-cw, s * cd, top), [tx * s, 0, tz * s], null, c1);
     b.quad(pt(s * cb, -cd, top - capH), pt(s * cb, cd, top - capH), pt(s * cw, cd, top), pt(s * cw, -cd, top), [nx * s, -0.6, nz * s], null, c1);
   }
   b.quad(pt(-cb, -cd, top - capH), pt(cb, -cd, top - capH), pt(cb, cd, top - capH), pt(-cb, cd, top - capH), [0, -1, 0], null, c1);
   // bearing pads
-  for (const a of [-2.1, 2.1]) for (const s of [-1, 1]) b.quad(pt(a - 0.35, s * 0.35, top + 0.02), pt(a + 0.35, s * 0.35, top + 0.02), pt(a + 0.35, s * 0.35, top + 0.2), pt(a - 0.35, s * 0.35, top + 0.2), [tx * s, 0, tz * s], null, c2);
+  const pad = size.pads ?? 2.1;
+  for (const a of [-pad, pad]) for (const s of [-1, 1]) b.quad(pt(a - 0.35, s * 0.35, top + 0.02), pt(a + 0.35, s * 0.35, top + 0.02), pt(a + 0.35, s * 0.35, top + 0.2), pt(a - 0.35, s * 0.35, top + 0.2), [tx * s, 0, tz * s], null, c2);
 }
 
 // Parapets share the same per-edge opening data as the raised median and lamps.

@@ -5,6 +5,10 @@ const $ = (id) => document.getElementById(id);
 export class HUD {
   constructor() {
     this.map = $('minimap'); this.mg = this.map.getContext('2d');
+    // drawn in CSS pixels on a backing store at the display's density, so it is sharp on retina screens
+    this.mapSize = this.map.width;
+    const density = Math.min(2, window.devicePixelRatio || 1);
+    this.map.width = this.map.height = Math.round(this.mapSize * density); this.mg.scale(density, density);
     this.zoneEl = $('zone'); this.zoneSub = $('zoneSub'); this.speedEl = $('spd'); this.unitEl = $('spdBar');
     this.clockEl = $('clock'); this.promptEl = $('prompt'); this.toastEl = $('toast'); this.modeEl = $('vehName');
     this.wantedEl = $('wanted'); this.wantedState = $('wantedState'); this.wantedStars = [...$('wantedStars').children];
@@ -58,7 +62,7 @@ export class HUD {
   }
 
   minimap(px, pz, heading, traffic, parked, walker, police = []) {
-    const g = this.mg, S = this.map.width, sc = 0.6; // px per metre
+    const g = this.mg, S = this.mapSize, sc = 0.6; // px per metre
     g.save();
     g.clearRect(0, 0, S, S);
     g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); g.clip();

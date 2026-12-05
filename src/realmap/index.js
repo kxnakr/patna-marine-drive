@@ -14,7 +14,7 @@ import { Tiles, Streamer } from './batch.js';
 import { buildRoad, mainRoadOpenings, buildRoadPiers, buildLamps, buildParapets, buildMedianShrubs, roadStudPoints } from './road.js';
 import * as RX from './road-look.js';   // [rx-road]
 import { buildRealBridges } from './bridges-real.js';   // real-roads
-import { decodeBuildings, decodeStreets, buildStreets, infill, buildBuildings, buildTanks, placeSigns, buildSignMeshes, SpatialGrid, shopTextures } from './city.js';
+import { decodeBuildings, decodeStreets, buildStreets, buildStreetSurface, infill, buildBuildings, buildTanks, placeSigns, buildSignMeshes, SpatialGrid, shopTextures } from './city.js';
 import { Terrain, landTexture, buildWater, buildGhats, ghatHeight, terrainMaterial, terrainGrass } from './terrain.js';
 import { groundSet, soilMaterial, soilGrass, stoneTextures } from '../ground-pbr.js';   // [rx-ground]
 import { buildGroundDetail } from './ground-detail.js';   // [rx-ground]
@@ -122,7 +122,9 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   const osmB = osmB0.filter(landSide);
   stats.riverSideBuildingsDropped = osmB0.length - osmB.length;
   const cityT = new Tiles(500);
-  buildStreets(streets, cityT, (x, z) => terrain.at(x, z));
+  // one unioned street surface when the bake is present; the per-way ribbons are the fallback
+  if (osm.streetMesh) stats.streetSurface = buildStreetSurface(osm.streetMesh, cityT, (x, z) => terrain.at(x, z));
+  else buildStreets(streets, cityT, (x, z) => terrain.at(x, z));
   // with the Microsoft footprints in the data the real fabric is complete: infill only on request (?fill=1)
   const hasMS = osm.buildings.some((r) => r[2] >= 2);
   const fill = opts.infill === false || (hasMS && !opts.forceInfill) ? [] : infill({ buildings: osmB, streets, land, road: index, R, citySide });
@@ -228,8 +230,8 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   }
   stats.decks = RB.decks.length;
   const linkT = new Tiles(500);
-  buildLinks(links, linkT, (x, z) => terrain.at(x, z), network, islands);
-  for (const m of linkT.meshes({ link: linkMat, marked: markedMat, conc: concMat, median: medianMat }, { shadow: { conc: true } })) { add(m); stream.add(m, 2400); }
+  buildLinks(links, linkT, (x, z) => terrain.at(x, z), network, islands, { streetSurface: !!osm.streetMesh, streetAt: (x, z) => streetCls(x, z, 1.5) >= 0 });
+  for (const m of linkT.meshes({ link: linkMat, marked: markedMat, conc: concMat, median: medianMat, slope: slopeMat }, { shadow: { conc: true } })) { add(m); stream.add(m, 2400); }
   stats.ramps = links.length;
   const sGridQ = new SpatialGrid(50);
   for (const s of streets) for (let i = 0; i + 1 < s.pts.length; i++) { const [ax, az] = s.pts[i], [bx, bz] = s.pts[i + 1]; sGridQ.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz, s.cls]); }
@@ -445,6 +447,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     const [ax, az] = l.p[i - 1], [bx, bz] = l.p[i];
     mappedRoads.addBox(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), [ax, az, bx, bz, l.hw * 2]);
   }
+  const mapByClass = [[], [], [], [], [], []], mapSeen = new Set(), mapQuery = {};
   W.drawMinimap = (g, S, px, pz, heading, traffic, parked) => {
     const sc = 0.6;
     g.save(); g.clearRect(0, 0, S, S);
@@ -453,19 +456,36 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
     g.translate(S / 2, S / 2); g.rotate(heading); g.scale(-sc, -sc); g.translate(-px, -pz);
     g.imageSmoothingEnabled = true;
     g.drawImage(mapCanvas, osm.land.x0, osm.land.z0, osm.land.x1 - osm.land.x0, osm.land.z1 - osm.land.z0);
+    // one path per street class and one for all buildings: a stroke or fill per segment was most of the cost
+    const reach = S / 2 / sc + 14;
     g.strokeStyle = '#4a4a50'; g.lineCap = 'round';
-    for (const [ax, az, bx, bz, cls] of sGrid.around(px, pz, 260)) { g.lineWidth = [12, 10, 8, 6, 4, 3][cls]; g.beginPath(); g.moveTo(ax, az); g.lineTo(bx, bz); g.stroke(); }
-    g.fillStyle = '#3c3a40';
-    for (const b of bGrid.around(px, pz, 240)) { g.beginPath(); b.pts.forEach(([x, z], k) => (k ? g.lineTo(x, z) : g.moveTo(x, z))); g.closePath(); g.fill(); }
+    for (const list of mapByClass) list.length = 0;
+    mapSeen.clear();
+    for (const seg of sGrid.around(px, pz, reach, mapSeen)) mapByClass[seg[4]].push(seg);
+    mapByClass.forEach((list, cls) => {
+      if (!list.length) return;
+      g.lineWidth = [12, 10, 8, 6, 4, 3][cls]; g.beginPath();
+      for (const [ax, az, bx, bz] of list) { g.moveTo(ax, az); g.lineTo(bx, bz); }
+      g.stroke();
+    });
+    g.fillStyle = '#3c3a40'; g.beginPath();
+    mapSeen.clear();
+    for (const b of bGrid.around(px, pz, reach, mapSeen)) {
+      const pts = b.pts; g.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length; k++) g.lineTo(pts[k][0], pts[k][1]);
+      g.closePath();
+    }
+    g.fill();
     g.strokeStyle = '#6a6d76'; g.lineWidth = CW_OUT - CW_IN;
-    for (const c of cws) {
-      const r = index.query(px, pz, 400, cws.indexOf(c), {}); if (!r) continue;
+    for (let ci = 0; ci < cws.length; ci++) {
+      const c = cws[ci], r = index.query(px, pz, 400, ci, mapQuery); if (!r) continue;
       g.beginPath();
       for (let i = Math.max(0, r.i - 120), k = 0; i < Math.min(c.n, r.i + 120); i++, k++) { const off = (CW_IN + CW_OUT) / 2; const x = c.x[i] + c.nx[i] * off, z = c.z[i] + c.nz[i] * off; k ? g.lineTo(x, z) : g.moveTo(x, z); }
       g.stroke();
     }
     g.strokeStyle = '#5e6068';
-    for (const [ax, az, bx, bz, width] of mappedRoads.around(px, pz, 260)) {
+    mapSeen.clear();
+    for (const [ax, az, bx, bz, width] of mappedRoads.around(px, pz, reach, mapSeen)) {
       g.lineWidth = width; g.beginPath(); g.moveTo(ax, az); g.lineTo(bx, bz); g.stroke();
     }
     g.fillStyle = '#c9ab80'; for (const gz of ghatZones) { g.beginPath(); g.arc(gz.ex, gz.ez, 12, 0, Math.PI * 2); g.fill(); }
