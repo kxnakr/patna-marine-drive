@@ -100,7 +100,7 @@ export class Crowd {
       a.mate = b; return a;
     };
     const family = (zone, x, z, o = {}) => {
-      const a = couple(zone, x, z, { v: rr(0.9, 1.1), ...o });
+      const a = couple(zone, x, z, { v: rr(0.9, 1.1), ...o }); a.fam = 1;
       add('follow', x - 0.5, z, { tpl: TEEN, s: rr(0.62, 0.74), lead: a, side: -1, mode: 'follow', g: a.g });
       if (R() < 0.45) add('follow', x - 1, z, { tpl: TEEN, s: rr(0.55, 0.62), lead: a, side: -2, mode: 'follow', g: a.g });
     };
@@ -164,6 +164,13 @@ export class Crowd {
     }
     this.people = people;
     this.buildRender(scene, quality, people.length);
+    // env-life: where people wait out the rain (or the midday sun): under the thela canopies on the promenade
+    // and on the sand, the shop awnings / building fronts of the city footpath, under the Gandhi Setu deck
+    const S = this.shelters = [];
+    for (const v of world.vendorSteam || []) if (v.x <= C.PROM_OUT) S.push({ x: v.x - 0.7, z: v.z, yaw: -Math.PI / 2, cap: 4, used: 0, ar: 'prom', r: 1.1 });
+    for (const st of C.SAND_STALLS) S.push({ x: st.x - 1.1, z: st.z, yaw: Math.PI / 2, cap: 3, used: 0, ar: 'sand', r: 1 });
+    for (let z = -C.ROAD_END + 10; z < C.ROAD_END - 10; z += 9) S.push({ x: -15.8, z, yaw: Math.PI / 2, cap: 3, used: 0, ar: 'city', r: 1.4, along: 1 });
+    for (let k = -2; k <= 2; k++) S.push({ x: -14.6, z: C.SETU_Z + k * 4, yaw: Math.PI / 2, cap: 6, used: 0, ar: 'city', r: 1.6 });
   }
 
   // per-person defaults (template, size, gait, idle tempo); the same random draws in the same order as before
@@ -205,6 +212,17 @@ export class Crowd {
     this.mesh.count = 0; this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.mesh);
     this.pool = new AvatarPool(scene, quality.ultra ? 84 : quality.high ? 58 : quality.low ? 22 : 44);
+    // env-life: people sent home by the hour / weather wait here (not updated, not drawn) until they are wanted back
+    this.away = [];
+    // low-poly umbrellas (shaft + canopy), instanced; the canopy opens and closes by scale
+    const shaftG = new THREE.CylinderGeometry(0.012, 0.012, 0.95, 5).translate(0, 0.42, 0);
+    const canopyG = new THREE.ConeGeometry(0.56, 0.24, 8, 1, true).translate(0, -0.12, 0);
+    const umat = new THREE.MeshStandardMaterial({ roughness: 0.62, side: THREE.DoubleSide, flatShading: true });
+    const UMB = quality.low ? 96 : 240;
+    this.umbShaft = new THREE.InstancedMesh(shaftG, new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.5, metalness: 0.4 }), UMB);
+    this.umbCanopy = new THREE.InstancedMesh(canopyG, umat, UMB);
+    for (const m of [this.umbShaft, this.umbCanopy]) { m.count = 0; m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.castShadow = true; scene.add(m); }
+    this.umbCanopy.setColorAt(0, new THREE.Color());
     this._o = new THREE.Object3D();
     this.events = [];
   }
@@ -235,6 +253,7 @@ export class Crowd {
       if (!p.mate && !p.phone && SOLO[p.zone]) { const l = SOLO[p.zone]; p.act = l[(R() * l.length) | 0]; if (p.act === 'rail' || p.act === 'railC') { if (this.layout) this.layout.toRail(p); else { p.look = RIVER; p.x = 21.62; } } }
     };
     p.chat = false; if (p.mate && p.mate.mode !== 'sit') p.mate.act = 'idle';
+    if (this.envDecide(p, go, stand)) return;
     const sitBack = () => { p.mode = 'sit'; p.timer = 1e9; };
     if (p.phone && R() < 0.75) return stand(15, 50, p.look);
     if (p.mode !== 'walk' && !p.path.length && p.act !== 'idle' && !p.phone) p.act = 'idle';
@@ -407,6 +426,7 @@ export class Crowd {
     const contacts = [];
     const W = this.world;
     this.layout?.stream(this, focus, t);
+    this.envTick(dt, focus, camera);
     const safeCrossing = p => {
       const crossing = p.crossing, window = Math.abs(p.x) > 5 ? 8 : 4;
       return ![...traffic.near(p.x,crossing,75),...parked].some(v => {
@@ -456,6 +476,9 @@ export class Crowd {
       if (Math.abs(p.z - focus.z) > 230 || Math.abs(p.x - focus.x) > 210) continue;
       const beforeX = p.x, beforeZ = p.z;
       const personality = this.personality(p);
+      if (p.umb || p.umbO) { p.umbO = Math.max(0, Math.min(1, (p.umbO || 0) + (p.umb && this.raining && p.mode !== 'fight' && p.mode !== 'down' && p.mode !== 'getup' && p.mode !== 'dodge' ? dt : -dt) * 1.6)); }
+      { const L = p.zone === 'follow' && p.lead ? p.lead : p, cov = this.raining && L.rs === 'cover' && !p.inShelter && !L.inShelter && (L.shelter || L.leaving) && (p.mode === 'walk' || p.mode === 'follow' || p.mode === 'stand');
+        if (cov || p.coverO) p.coverO = Math.max(0, Math.min(1, (p.coverO || 0) + (cov ? dt * 3 : -dt * 2))); }
       let want = 0, dir = null; p.flinch = Math.max(0, (p.flinch || 0) - dt * 3.8);
       // speeding vehicles: jump clear, or get knocked down if too late
       p.seeCar = null;
@@ -666,7 +689,7 @@ export class Crowd {
         p.yaw += Math.max(-turn, Math.min(turn, change));
       }
       const facing = dir === null ? 0 : Math.max(0, Math.cos(ang(dir - p.yaw)));
-      const goal = want * facing * personality[1];
+      const goal = want * facing * personality[1] * (p.mode === 'walk' || p.mode === 'follow' ? this.envPace(p) : 1);
       p.spd = THREE.MathUtils.lerp(p.spd, goal, 1 - Math.exp(-(goal > p.spd ? 4.2 : 8) * dt));
       if (p.spd < 0.045) p.spd = 0;
       const normalMove = p.spd > 0 && p.mode !== 'sit' && p.mode !== 'down' && p.mode !== 'getup';
@@ -734,6 +757,200 @@ export class Crowd {
     return this.events;
   }
 
+  // ---------------------------------------------------------------- env-life
+  // Who is out depends on the hour (ENV.crowdLevel x the mix of the hour: morning joggers and walkers, evening
+  // families and couples, a few groups late at night, thelas open evening to late). People who are not wanted
+  // walk off and vanish out of view; people who are wanted again reappear out of view. Rain sends people to
+  // shelter (or out with an umbrella, a hand over the head, running); heat sends some into the shade.
+  kindOf(p) {
+    const q = p.zone === 'follow' && p.lead ? p.lead : p;
+    if (q.zone === 'keeper') return 'keeper';
+    if (q.zone === 'stall' || q.zone === 'chair') return 'stall';
+    if (q.zone === 'jog') return 'jog';
+    if (q.zone === 'kid') return 'kid';
+    if (q.G) return 'group';
+    if (q.mate) return q.fam ? 'family' : 'couple';
+    if (q.zone === 'ghat') return 'ghat';
+    return 'walker';
+  }
+  hourMix(h) {
+    const b = (a0, a1, b1, b0) => h < a0 || h > b0 ? 0 : h < a1 ? THREE.MathUtils.smoothstep(h, a0, a1) : h <= b1 ? 1 : 1 - THREE.MathUtils.smoothstep(h, b1, b0);
+    const hh = ((h - 12) % 24 + 24) % 24, sm = THREE.MathUtils.smoothstep;
+    const deep = hh < 10.5 || hh > 16.5 ? 0 : hh < 12 ? sm(hh, 10.5, 12) : hh <= 15.5 ? 1 : 1 - sm(hh, 15.5, 16.5);   // 22:30 -> 04:30
+    const m = {
+      jog: Math.max(b(4.8, 5.5, 7.8, 9.2), 0.35 * b(16.5, 17.5, 19, 20)) + 0.05 * (1 - deep),
+      walker: (0.25 + 0.75 * Math.max(b(5, 6, 8.5, 10), b(16, 17.5, 21, 22.5))) * (1 - 0.92 * deep),
+      family: (0.15 + 0.85 * b(15, 17, 20.5, 22)) * (1 - deep),
+      couple: (0.3 + 0.7 * b(16, 17.5, 22, 23.5)) * (1 - 0.85 * deep),
+      group: (0.4 + 0.6 * b(16, 18, 22.5, 24)) * (1 - deep) + 0.3 * deep,
+      kid: b(7, 9, 19, 20.5),
+      ghat: (0.5 + 0.5 * Math.max(b(4.5, 5.5, 8, 9.5), b(16, 17, 19, 20.5))) * (1 - 0.8 * deep),
+    };
+    let max = 0.05; for (const k in m) max = Math.max(max, m[k]);
+    for (const k in m) m[k] /= max;
+    return m;
+  }
+  hashOf(p, salt = 0) { p.seed ??= (p.x * 12.9898 + p.z * 78.233) % 1000; const v = Math.sin(p.seed + salt * 17.13) * 43758.5453; return v - Math.floor(v); }
+  areaKey(p) {
+    if (this.layout) { const q = this.layout.areaOf(p); return [q.ar, q.ar === 'band' ? q.b : q.ar === 'ghat' ? q.g : null]; }
+    return [p.x > 12.9 && p.x < 22 ? 'prom' : p.x >= C.SLOPE_R ? 'sand' : p.x < -12.9 ? 'city' : 'ghat', null];
+  }
+  visibleTo(p, cx, cz, dir, flat) {
+    const dx = p.x - cx, dz = p.z - cz, d = Math.hypot(dx, dz);
+    return d < 170 && (d < 16 || flat < 0.25 || dx * dir.x + dz * dir.z > d * flat * 0.15);
+  }
+  canAct(p) { return (p.mode === 'stand' || p.mode === 'walk' || p.mode === 'sit') && p.zone !== 'road' && p.zone !== 'follow' && !p.exDriver && !p.attention; }
+  startLeave(p, cx, cz, run = false) {
+    p.leaving = true; p.inShelter = false; this.freeShelter(p);
+    if (p.mode === 'sit') { p.x += Math.sin(p.yaw) * 0.25; p.z += Math.cos(p.yaw) * 0.25; p.y = this.layout ? this.layout.standY(p) : this.world.heightAt(p.x, p.z); }
+    p.v0 ??= p.v; p.v = run ? 3.3 : Math.max(p.v0, 1.35);
+    p.mode = 'walk'; p.path = this.leavePath(p, cx, cz); p.after = null; p.chat = false; p.act = 'idle'; p.phone = 0;
+  }
+  leavePath(p, cx, cz) {
+    let dx, dz;
+    if (this.layout) { const y = this.layout.roadYaw(this.layout.F.near(p.x, p.z, p.fi ?? -1, {}).s); dx = Math.sin(y); dz = Math.cos(y); }
+    else { dx = 0; dz = 1; }
+    if ((p.x - cx) * dx + (p.z - cz) * dz < 0) { dx = -dx; dz = -dz; }
+    return [{ x: p.x + dx * 30, z: p.z + dz * 30 }, { x: p.x + dx * 70, z: p.z + dz * 70 }, { x: p.x + dx * 120, z: p.z + dz * 120 }];
+  }
+  freeShelter(p) { if (p.shelter) { p.shelter.used = Math.max(0, p.shelter.used - 1); p.shelter = null; } p.inShelter = false; }
+  findShelter(p) {
+    const S = this.layout?.shelters || this.shelters; if (!S?.length) return null;
+    const [ar, ref] = this.areaKey(p);
+    let best = null, bd = 85 * 85;
+    for (const s of S) {
+      if (s.used >= s.cap || s.ar !== ar || (s.ref ?? null) !== ref) continue;
+      const d = (s.x - p.x) ** 2 + (s.z - p.z) ** 2;
+      if (d < bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+  envDecide(p, go, stand) {
+    if (p.leaving) { go(p.path.length ? p.path : this.leavePath(p, this._cx ?? p.x, this._cz ?? p.z)); return true; }
+    const s = p.shelter; if (!s) return false;
+    const jx = (this.hashOf(p, 3) - 0.5) * 2 * s.r, jz = (this.hashOf(p, 5) - 0.5) * 2 * s.r;
+    const tx = s.along ? s.x + jx * 0.25 : s.x + jx, tz = s.z + jz;
+    if (Math.hypot(tx - p.x, tz - p.z) < 1.4 || p.inShelter) {
+      if (!p.inShelter && p.v0 !== undefined) { p.v = p.v0; }
+      p.inShelter = true; stand(1e9, 1e9, s.yaw + (this.hashOf(p, 7) - 0.5) * 1.2);
+      p.act = this.hashOf(p, 9) < 0.5 ? 'fold' : 'idle';
+      return true;
+    }
+    go([{ x: tx, z: tz }]); return true;
+  }
+  envPace(p) {
+    const E = this.env; if (!E) return 1;
+    let k = 1 - 0.25 * THREE.MathUtils.smoothstep(E.fog, 0.2, 0.9) - 0.15 * E.heat;
+    if (this.raining && p.umb && !p.shelter) k *= 1.1;
+    return k;
+  }
+  hide(p) { p.away = true; p.leaving = false; this.freeShelter(p); if (p.v0 !== undefined) { p.v = p.v0; p.v0 = undefined; } p.mode = 'stand'; p.path.length = 0; p.umbO = 0; p.coverO = 0; }
+  envTick(dt, focus, camera) {
+    const E = this.env; if (!E) return;
+    this.envT = (this.envT || 0) - dt;
+    if (this.envT > 0) return;
+    this.envT = 0.4;
+    const cx = camera.position.x, cz = camera.position.z; this._cx = cx; this._cz = cz;
+    const dir = camera.getWorldDirection(this._dir ||= new THREE.Vector3()), flat = Math.hypot(dir.x, dir.z);
+    // weather states with hysteresis
+    this.raining = this.raining ? E.rain > 0.1 : E.rain > 0.22;
+    this.hot = this.hot ? E.heat > 0.3 : E.heat > 0.55;
+    const mix = this.hourMix(E.hour), crowd = Math.max(0, Math.min(1, E.crowd));
+    const thrOf = (p) => {
+      const k = this.kindOf(p);
+      if (k === 'keeper') return E.open;
+      if (k === 'stall') return E.open * Math.min(1, crowd * 1.3);
+      return crowd * (mix[k] ?? 1);
+    };
+    const keepOf = (p) => { const q = p.zone === 'follow' && p.lead ? p.lead : p; if (q.G) return q.G.keep ??= this.hashOf(q.G.mem[0], 1); return q.keep ??= this.hashOf(q, 1); };
+    let changed = false;
+    const all = this.people.concat(this.away);
+    for (const p of all) {
+      const near = Math.abs(p.x - focus.x) < 240 && Math.abs(p.z - focus.z) < 240;
+      // followers go wherever their lead goes
+      if (p.zone === 'follow' && p.lead) {
+        if (p.lead.away && !p.away) { this.hide(p); changed = true; }
+        else if (!p.lead.away && p.away) { p.away = false; p.x = p.lead.x + 0.6; p.z = p.lead.z; p.y = p.lead.y; p.mode = p.lead.mode === 'sit' ? 'sit' : 'follow'; changed = true; }
+        continue;
+      }
+      if (p.exDriver || p.zone === 'road') continue;
+      const want = keepOf(p) < thrOf(p);
+      if (p.away) {
+        if (want && !this.visibleTo(p, cx, cz, dir, flat)) { p.away = false; p.mode = p.G ? (p.G.sit ? 'sit' : 'stand') : 'stand'; p.timer = rr(1, 6); changed = true; }
+        continue;
+      }
+      if (!want && !p.leaving) {
+        if (!near || !this.visibleTo(p, cx, cz, dir, flat)) { this.hide(p); changed = true; continue; }
+        if (this.canAct(p)) this.startLeave(p, cx, cz, this.raining && p.rs === 'run');
+      } else if (p.leaving) {
+        const d = Math.hypot(p.x - cx, p.z - cz);
+        if (want && !this.raining) { p.leaving = false; if (p.v0 !== undefined) { p.v = p.v0; p.v0 = undefined; } p.path.length = 0; p.mode = 'stand'; p.timer = rr(0.5, 3); }
+        else if ((d > 50 && !this.visibleTo(p, cx, cz, dir, flat)) || d > 140) { this.hide(p); changed = true; }
+        continue;
+      }
+      if (!near) continue;
+      // ---- rain: umbrella / shelter / run ----
+      p.rs ??= p.zone === 'kid' ? 'run' : (h => h < 0.32 ? 'umb' : h < 0.64 ? 'cover' : 'run')(this.hashOf(p, 11));
+      const kind = this.kindOf(p);
+      // on the way to a shelter but hemmed in by the people already there: close enough is sheltered;
+      // properly stuck: try somewhere else
+      if (p.shelter && !p.inShelter && p.mode === 'walk') {
+        const moved = Math.abs(p.x - (p.lx ?? 0)) + Math.abs(p.z - (p.lz ?? 0)); p.lx = p.x; p.lz = p.z;
+        p.stuckT = moved < 0.25 ? (p.stuckT || 0) + 0.4 : 0;
+        const d = Math.hypot(p.shelter.x - p.x, p.shelter.z - p.z);
+        if (p.stuckT > 1.6 && d < 4.5) { p.path.length = 0; p.inShelter = true; if (p.v0 !== undefined) p.v = p.v0; p.mode = 'stand'; p.timer = 1e9; p.look = p.shelter.yaw + (this.hashOf(p, 7) - 0.5) * 1.2; p.stuckT = 0; }
+        else if (p.stuckT > 6) { const s = p.shelter; this.freeShelter(p); s.used = s.cap; p.stuckT = 0; p.mode = 'stand'; p.timer = 0.5; }
+      }
+      if (this.raining) {
+        if (kind === 'keeper' || kind === 'stall') { p.inShelter = true; continue; }   // already under the canopy
+        if (p.rs === 'umb') { p.umb = true; continue; }
+        if (!p.shelter && this.canAct(p)) {
+          const s = this.findShelter(p);
+          if (s) {
+            s.used++; p.shelter = s; p.inShelter = false; p.v0 ??= p.v; p.v = p.rs === 'run' ? 3.3 : 1.95;
+            if (p.mode === 'sit') { p.mode = 'stand'; p.y = this.layout ? this.layout.standY(p) : this.world.heightAt(p.x, p.z); }
+            p.mode = 'walk'; p.path = []; p.after = null; p.chat = false; p.phone = 0; this.decide(p);
+          } else this.startLeave(p, cx, cz, p.rs === 'run');
+        }
+        continue;
+      }
+      p.umb = false;
+      if ((kind === 'keeper' || kind === 'stall') && !p.shelter) p.inShelter = false;
+      // ---- heat: some people move into the shade ----
+      if (this.hot && !p.shelter && kind !== 'keeper' && kind !== 'stall' && kind !== 'jog' && this.hashOf(p, 13) < 0.4 && this.canAct(p) && p.mode !== 'sit') {
+        const s = this.findShelter(p);
+        if (s) { s.used++; p.shelter = s; p.shade = true; p.mode = 'walk'; p.path = []; this.decide(p); }
+        continue;
+      }
+      // ---- the rain has stopped / the sun is lower: back out, one by one ----
+      if (p.shelter && (!p.shade || !this.hot)) {
+        p.relT = (p.relT ?? rr(0.5, 9)) - 0.4;
+        if (p.relT <= 0) { p.relT = undefined; this.freeShelter(p); p.shade = false; if (p.v0 !== undefined) { p.v = p.v0; p.v0 = undefined; } p.mode = 'stand'; p.timer = rr(0.2, 2); p.act = 'idle'; }
+      }
+    }
+    if (changed) { this.people = all.filter((p) => !p.away); this.away = all.filter((p) => p.away); }
+  }
+  writeUmbrellas(cx, cz) {
+    const sh = this.umbShaft, ca = this.umbCanopy, o = this._o, col = this._ucol ||= new THREE.Color();
+    let n = 0;
+    const COLS = this._ucols ||= [0x111111, 0x161a2a, 0x5a1020, 0x0f3a5a, 0x1d4a2a, 0x6a5a10, 0x3a2a4a, 0x8a1a1a];
+    for (const p of this.people) {
+      if (!(p.umbO > 0.02) || n >= sh.instanceMatrix.count) continue;
+      if (Math.abs(p.x - cx) > 160 || Math.abs(p.z - cz) > 160) continue;
+      const o2 = p.umbO, s = p.s || 1;
+      if (p.av && p.uh) o.position.copy(p.uh);
+      else o.position.set(p.x + Math.sin(p.yaw) * 0.22 * s - Math.cos(p.yaw) * 0.12 * s, p.y + 1.18 * s, p.z + Math.cos(p.yaw) * 0.22 * s + Math.sin(p.yaw) * 0.12 * s);
+      o.rotation.set(-0.12 * Math.min(1, (p.spd || 0) / 1.5), p.yaw, 0, 'YXZ'); o.scale.set(1, 1, 1);
+      o.updateMatrix(); sh.setMatrixAt(n, o.matrix);
+      o.translateY(0.9); o.scale.set(0.08 + 0.92 * o2, 1 + 2.4 * (1 - o2), 0.08 + 0.92 * o2);
+      o.updateMatrix(); ca.setMatrixAt(n, o.matrix);
+      ca.setColorAt(n, col.setHex(COLS[Math.floor(this.hashOf(p, 17) * COLS.length)]));
+      n++;
+    }
+    sh.count = ca.count = n;
+    if (n) { sh.instanceMatrix.needsUpdate = true; ca.instanceMatrix.needsUpdate = true; ca.instanceColor.needsUpdate = true; }
+  }
+
   write(camera) {
     const o = this._o, px = camera.position.x, pz = camera.position.z;
     const dir = camera.getWorldDirection(this._dir ||= new THREE.Vector3());
@@ -757,6 +974,7 @@ export class Crowd {
       n++;
     }
     this.mesh.count = n;
+    this.writeUmbrellas(px, pz);
     if (n) {
       this.mesh.instanceMatrix.needsUpdate = true;
       this.pose.needsUpdate = true;

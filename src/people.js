@@ -358,6 +358,27 @@ export class Avatar {
   }
 }
 
+// env-life: an umbrella held up in the right hand, or both hands over the head in the rain
+const wpA = new THREE.Vector3(), wpB = new THREE.Vector3();
+function weatherArms(a, p) {
+  const r = a.root, s = r.scale.x, yaw = r.rotation.y, c = Math.cos(yaw), sn = Math.sin(yaw);
+  r.updateMatrixWorld(true);
+  const cover = p.coverO || 0, umb = p.umbO || 0;
+  if (cover > 0.02 && a.bones.Head) {
+    a.bones.Head.getWorldPosition(wpA);
+    for (const [side, x] of [['Left', 0.09], ['Right', -0.09]]) {
+      wpB.set(x * c + 0.06 * sn, 0.14, -x * sn + 0.06 * c).multiplyScalar(s).add(wpA);
+      a.handTo(side, wpB, Math.min(1, cover));
+    }
+  } else if (umb > 0.02) {
+    // local: right of the body (-x), in front (+z), a little above the shoulder
+    wpB.set(-0.14 * c + 0.27 * sn, 1.22, 0.14 * sn + 0.27 * c).multiplyScalar(s).add(r.position);
+    a.handTo('Right', wpB, Math.min(1, umb * 1.5));
+    (p.uh ||= new THREE.Vector3());
+    a.bones.RightHand ? a.bones.RightHand.getWorldPosition(p.uh) : p.uh.copy(wpB);
+  }
+}
+
 export class AvatarPool {
   constructor(scene, capacity = 90) {
     this.scene = scene;
@@ -420,6 +441,7 @@ export class AvatarPool {
         idle: p.idle, tempo: p.tempo, heavy: p.heavy,
         reaction: f > 0 && d2 < 22 ** 2 ? {time:p.mode === 'getup' ? p.upT : p.downT, recovering:p.mode === 'getup',vx:p.kx,vz:p.kz} : null,
       });
+      if (!down && !f && (p.umbO > 0.02 || p.coverO > 0.02)) weatherArms(a, p);
     }
   }
 }

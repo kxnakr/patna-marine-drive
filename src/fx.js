@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { waveMaterial } from './env/city-life.js';
 import * as C from './config.js';
 import { box, cyl, paint, merge, rng } from './geo.js';
 import { A, hasHighModel, loadHi } from './assets.js';
@@ -55,6 +56,7 @@ export class LifeFX {
     }
     const pm = new THREE.MeshBasicMaterial({ map: pt, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 });
     const pools = new THREE.Mesh(merge(pg), pm); pools.renderOrder = 3; scene.add(pools);
+    waveMaterial(pm, { thela: true });   // env-life: dark while the thelas are shut
     world.nightSet.push(n => {
       pm.opacity = n * .8;
       for (const board of boards) board.material.emissiveIntensity = n * .75;

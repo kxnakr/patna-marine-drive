@@ -289,6 +289,30 @@ export class RealCrowdLayout {
     this.reach = quality.low ? 240 : 300;       // chunks within this distance along the road are populated
     this.active = new Map();
     this.R = rng(31337); this.t = 0; this.fi = -1; this._f = {}; this._a = {};
+    this.shelters = this.findShelters();
+  }
+  // env-life: places to wait out the rain / the midday sun, each tied to the crowd area it serves (clamp()):
+  // under the thela canopies, and anywhere a deck passes overhead (the viaduct, the JP Setu / Atal Path
+  // flyovers over the promenade and the river banks), found by probing the world's own height queries.
+  findShelters() {
+    const W = this.W, F = this.F, P = this.P, out = [];
+    const chunk = (s) => Math.floor(s / CH);
+    for (const st of P.stalls) {
+      const q = local(st, -1.95, 0), ar = st.kind === 'prom' ? 'prom' : st.kind === 'band' ? 'band' : 'ghat';
+      out.push({ x: q.x, z: q.z, yaw: st.face, cap: 4, used: 0, r: 0.6, ar, ref: ar === 'band' ? st.band : ar === 'ghat' ? st.ghat.g : null, chunk: chunk(st.s), kind: 'thela' });
+    }
+    const covered = (x, z) => W.overheadAt ? W.overheadAt(x, z) !== null : false;
+    const add = (s, u, ar, ref) => {
+      const a = F.at(s, u, {});
+      if (W.inHouse?.(a.x, a.z) || !covered(a.x, a.z)) return false;
+      if (out.some((o) => o.kind === 'deck' && Math.abs(o.x - a.x) + Math.abs(o.z - a.z) < 9)) return true;
+      out.push({ x: a.x, z: a.z, yaw: a.yaw, cap: 10, used: 0, r: 2.2, ar, ref, chunk: chunk(s), kind: 'deck' });
+      return true;
+    };
+    for (const run of this.prom.runs) for (let s = run.s0 + 2; s < run.s1 - 2; s += 4) add(s, (LANE0 + LANE1) / 2, 'prom', null);
+    for (const B of P.bands) for (let s = B.s0 + 3; s < B.s1 - 3; s += 5) { const [lo, hi] = P.bandU(B, s); for (let u = lo + 1; u < hi - 1; u += 4) add(s, u, 'band', B); }
+    console.info('[env-life] shelters', out.filter((o) => o.kind === 'thela').length, 'thela,', out.filter((o) => o.kind === 'deck').length, 'under decks');
+    return out;
   }
   attach(crowd) { this.crowd = crowd; }
   rr(a, b) { return a + this.R() * (b - a); }
@@ -321,6 +345,8 @@ export class RealCrowdLayout {
     const c = this.crowd, ch = this.active.get(k); this.active.delete(k);
     if (!ch) return;
     c.people = c.people.filter((p) => p.chunk !== k);
+    if (c.away) c.away = c.away.filter((p) => p.chunk !== k);
+    for (const s of this.shelters) if (s.chunk === k) s.used = 0;
     c.groups = c.groups.filter((g) => g.chunk !== k);
   }
 
@@ -344,7 +370,7 @@ export class RealCrowdLayout {
       a.mate = b; return a;
     };
     const family = (zone, s, u, o = {}) => {
-      const a = couple(zone, s, u, { v: rr(0.9, 1.1), ...o });
+      const a = couple(zone, s, u, { v: rr(0.9, 1.1), ...o }); a.fam = 1;
       add('follow', s - 0.5, u, { tpl: TEEN, s: rr(0.62, 0.74), lead: a, side: -1, mode: 'follow', ar: a.ar, b: a.b });
       if (R() < 0.45) add('follow', s - 1, u, { tpl: TEEN, s: rr(0.55, 0.62), lead: a, side: -2, mode: 'follow', ar: a.ar, b: a.b });
     };
@@ -382,6 +408,8 @@ export class RealCrowdLayout {
         add('rail', s - 0.65, RAIL_STAND - 0.8, { yaw: ry - 1.2, look: ry - 1.2, tpl: 4, act: 'idle', timer: rr(12, 40), ...P });
       }
       if (R() < 0.5 * D && budget() && (s = promS()) !== null) add('jog', s, rr(LANE0, LANE1), { v: rr(3.1, 3.7), mode: 'walk', ...P });
+      // env-life: the dawn joggers and walkers (only out in the morning: crowd.hourMix keeps them home otherwise)
+      for (let n = cnt(1 + 2 * b); n-- > 0 && budget();) if ((s = promS()) !== null) add('jog', s, rr(LANE0, LANE1), { v: rr(2.8, 3.6), mode: 'walk', ...P });
       // benches: couples and singles sitting, facing the walk
       for (const bn of prom.benches) {
         if (bn.s < s0 || bn.s >= s1 || R() > (0.25 + 0.6 * b) * D || !budget()) continue;

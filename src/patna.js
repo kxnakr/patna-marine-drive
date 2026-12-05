@@ -3,6 +3,7 @@ import * as C from './config.js';
 import { A, pbrTop } from './assets.js';
 import { box, cyl, paint, merge, rng, groundQuad } from './geo.js';
 import { signTexture } from './tex.js';
+import { waveMaterial } from './env/city-life.js';
 
 const random = rng(4530);
 export const MAIDAN = { x: -129, z: -240, w: 141, d: 164 };
@@ -251,6 +252,7 @@ export function installThelas(scene, world, spots) {
     scene.add(mesh); meshes.push(mesh);
     if (part.material.emissiveIntensity > 1) {
       world.nightSet.push((n) => { part.material.emissiveIntensity = .25 + n * 2.4; });
+      waveMaterial(part.material, { thela: true });   // env-life: bulbs only while the thela is open
     }
   });
   world.sceneryRow(meshes, spots.map(({x,z,y = .18}) => new THREE.Vector3(x,y + 1.4,z)), 420);

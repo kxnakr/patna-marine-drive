@@ -22,6 +22,8 @@ import { createInspector } from './inspection.js';
 import { Sound } from './audio.js';
 import { createFullMap } from './fullmap.js';
 import { loadAll, loadHi, A, VARIANTS, seatedPerson } from './assets.js';
+import { ENV } from './env/env.js';
+import { createCityLife } from './env/city-life.js';
 
 const Q = new URLSearchParams(location.search);
 // real-roads: the real-scale OSM corridor (src/realmap/) is the default; ?map=compact = the compressed 3 km world
@@ -129,6 +131,9 @@ const hud = new HUD();
 const police = REAL ? null : new Police(scene,traffic);
 if (REAL) hud.minimap = (px, pz, heading, tr, pk) => world.drawMinimap(hud.mg, hud.map.width, px, pz, heading, tr, pk);
 const sound = new Sound();
+
+// env-life: lights, crowd presence / weather behaviour, traffic and grip follow ENV
+const city = createCityLife({ world, traffic, crowd, weather, envtest: Q.has('envtest') });
 
 // ---------- day / night ----------
 const T0 = Q.get('time');
@@ -531,6 +536,7 @@ function step(dt, draw = true) {
     gold += Math.sign(goldTarget - gold) * Math.min(Math.abs(goldTarget - gold), dt / 2.5);
     applyNight(night, gold);
   }
+  city.update(dt, { night, gold, lampN }, parked);
 
   inputCache.up = k('KeyW', 'ArrowUp'); inputCache.down = k('KeyS', 'ArrowDown');
   inputCache.steer = k('KeyA', 'ArrowLeft') - k('KeyD', 'ArrowRight');
@@ -589,7 +595,7 @@ function step(dt, draw = true) {
     obstacles.push({ x: person.x, y: person.y, z: person.z, r: 0.5, speed: 0 });
   }
   traffic.update(dt, obstacles, focus);
-  for (const p of parked) p.update(dt, inputCache, world, traffic, solidCars, traffic.night);
+  for (const p of parked) p.update(dt, inputCache, world, traffic, solidCars, traffic.lights ?? traffic.night);
   if (car.impact > 3) sound.crash(car.impact);
   if (mode==='car' && car.impact>5 && police?.active.includes(car.impactVehicle)) police.report('patrol',2);
   if (interactions.active && (wasted > 0 || hp <= 0 || police?.detained)) interactions.cancel();
@@ -750,7 +756,7 @@ if (Q.has('capture')) {
   window.__press = (c) => once.add(c);
   window.__game = { scene, get car() { return car; }, get mode() { return mode; }, traffic, walker, world, weather, camS, camera, renderer, crowd, life, police, get hp() { return hp; }, set hp(v) { hp = v; }, interactions, get jack() { return interactions.active; }, get parked() { return parked; }, fullmap,
     // rx-light: headless camera checks (move the camera, refresh the shadow box, render with post)
-    sun, post, draw() { renderer.shadowMap.needsUpdate = true; drawFrame(); } };
+    city, ENV, sun, post, draw() { renderer.shadowMap.needsUpdate = true; drawFrame(); } };
 } else {
   // Resolve and upload the first visible frame while the loading screen is still up.
   updateCamera(.016);
