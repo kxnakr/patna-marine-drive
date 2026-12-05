@@ -135,7 +135,7 @@ export async function buildRealWorld(scene, quality = {}, opts = {}) {
   stats.riverSideBuildingsDropped = osmB0.length - osmB.length;
   const cityT = new Tiles(500);
   // one unioned street surface when the bake is present; the per-way ribbons are the fallback
-  if (osm.streetMesh) stats.streetSurface = buildStreetSurface(osm.streetMesh, cityT, (x, z) => terrain.at(x, z));
+  if (osm.streetMesh) stats.streetSurface = buildStreetSurface(osm.streetMesh, cityT, (x, z) => terrain.at(x, z), (x, z) => { const c = land.classAt(x, z); return c === 1 || c === 2 || c === 6 || river.skipCell(Math.floor((x - terrain.x0) / terrain.G), Math.floor((z - terrain.z0) / terrain.G)); });
   else buildStreets(streets, cityT, (x, z) => terrain.at(x, z));
   // with the Microsoft footprints in the data the real fabric is complete: infill only on request (?fill=1)
   const hasMS = osm.buildings.some((r) => r[2] >= 2);

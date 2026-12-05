@@ -69,10 +69,12 @@ export function buildStreets(streets, T, groundAt) {
 // junctions are merged shapes instead of overlapping ribbons. Layers are disjoint and lie in one plane
 // just above the ground; triangles that span a fold in the terrain are split until they follow it.
 const STREET_LAYERS = [0x4a4b4e, 0x5c5b58, 0x6d6a63, 0x8b8272, 0xbbb7a8];   // arterial, street, lane, dusty edge, paint
-export function buildStreetSurface(buffer, T, groundAt, lift = 0.05) {
+// soft(x, z): the ground there is sand, scrub or farmland, where a mapped way is an earth track, not asphalt
+export function buildStreetSurface(buffer, T, groundAt, soft = () => false, lift = 0.05) {
   const view = new DataView(buffer);
   if (String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3)) !== 'STM1') throw new Error('Unreadable street mesh');
   const size = view.getUint16(4, true), count = view.getUint32(8, true), colors = STREET_LAYERS.map(hex => new THREE.Color(hex));
+  const track = new THREE.Color(0xa08f70), shade = (i, x, z) => (i > 0 && soft(x, z) ? track : colors[i]);
   let o = 12, triangles = 0;
   for (let t = 0; t < count; t++) {
     const x0 = view.getInt16(o, true) * size, z0 = view.getInt16(o + 2, true) * size, n = view.getUint32(o + 4, true), ni = view.getUint32(o + 8, true); o += 12;
@@ -82,7 +84,7 @@ export function buildStreetSurface(buffer, T, groundAt, lift = 0.05) {
       X[i] = x0 + (view.getUint16(o, true) - 2) / 10; Z[i] = z0 + (view.getUint16(o + 2, true) - 2) / 10; layer[i] = view.getUint8(o + 4);
       Y[i] = groundAt(X[i], Z[i]);
     }
-    const wide = n > 65535, corner = (i) => (slot[i] >= 0 ? slot[i] : (slot[i] = batch.vert(X[i], Y[i] + lift, Z[i], 0, 1, 0, 0, 0, colors[layer[i]])));
+    const wide = n > 65535, corner = (i) => (slot[i] >= 0 ? slot[i] : (slot[i] = batch.vert(X[i], Y[i] + lift, Z[i], 0, 1, 0, 0, 0, shade(layer[i], X[i], Z[i]))));
     const emit = (a, b, c) => { batch.idx.push(a, b, c); triangles++; };
     // split while the ground under an edge midpoint leaves the triangle's plane
     const drape = (ax, ay, az, ia, bx, by, bz, ib, cx, cy, cz, ic, color, depth) => {
@@ -106,7 +108,7 @@ export function buildStreetSurface(buffer, T, groundAt, lift = 0.05) {
       if ((Z[b] - Z[a]) * (X[c] - X[a]) - (X[b] - X[a]) * (Z[c] - Z[a]) < 0) { const swap = a; a = b; b = swap; }
       const flat = Y[a] === Y[b] && Y[b] === Y[c] && Math.max(Math.abs(X[a] - X[b]), Math.abs(X[b] - X[c]), Math.abs(Z[a] - Z[b]), Math.abs(Z[b] - Z[c])) < 20;
       if (flat) emit(corner(a), corner(b), corner(c));
-      else drape(X[a], Y[a], Z[a], corner(a), X[b], Y[b], Z[b], corner(b), X[c], Y[c], Z[c], corner(c), colors[layer[a]], 5);
+      else drape(X[a], Y[a], Z[a], corner(a), X[b], Y[b], Z[b], corner(b), X[c], Y[c], Z[c], corner(c), shade(layer[a], X[a], Z[a]), 5);
     }
     o += ni * (wide ? 4 : 2); if (o % 4) o += 4 - o % 4;
   }

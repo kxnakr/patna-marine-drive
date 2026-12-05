@@ -180,7 +180,7 @@ export function buildTrees({ land, streets, index, R, quality, extra = [], built
   }
   // ---------- far: impostor cards ----------
   const n = spots.length;
-  const mesh = new THREE.InstancedMesh(impostorCard(), impostorMaterial('real'), n);
+  const mesh = new THREE.InstancedMesh(impostorCard(), impostorMaterial('real', 0xa3ab92), n);
   mesh.frustumCulled = false; mesh.name = 'tree impostors';
   const M = [], tint = [], cc = new THREE.Color();
   spots.forEach(([x, z, s, y], i) => {

@@ -631,19 +631,24 @@ function floodplainMaterial() {
       if (vFld.x > .01) {
         vec2 dir = normalize(vFld.yz + vec2(1e-4)), per = vec2(-dir.y, dir.x);
         float a = dot(p, dir), b = dot(p, per);
-        float k = floor(b / 17.), lb = fract(b / 17.);
+        // hand-dug boundaries wander a little, and some farmers hold two strips side by side
+        b += (gFbm(p * .034 + 9.) - .5) * 9.; a += (gFbm(p * .027 + 71.) - .5) * 14.;
+        float k = floor(b / 17.), lb = fract(b / 17.), wide = 17., pair = floor(k * .5);
+        if (rh(pair * 3.7) < .42) { lb = (lb + k - pair * 2.) * .5; k = pair * 2.; wide = 34.; }
         float a2 = a + rh(k) * 140., kk = floor(a2 / 110.), la = fract(a2 / 110.);
         float h = rh(k * 7.13 + kk * 1.91);
         float px = fwidth(b);
-        float edge = min(min(lb, 1. - lb) * 17., min(la, 1. - la) * 110.);
+        float edge = min(min(lb, 1. - lb) * wide, min(la, 1. - la) * 110.);
         float inF = smoothstep(.0, .6, vFld.x) * smoothstep(.35, .9 + px, edge);
         // crop strips (wheat, young wheat, mustard) grow as rows on the grass layer, the rest is tilled soil
-        float crop = h < .61 ? 1. : 0.;
+        float crop = h < .72 ? 1. : 0.;
         float furrow = .5 + .5 * sin(b * 7.85), fine = 1. - smoothstep(.15, .7, px);
         w0 *= 1. - inF; w1 *= 1. - inF;
         w1.z += inF * (1. - crop * (.3 + .7 * furrow * fine));
         w1.y += inF * crop * (.3 + .9 * mix(.6, furrow, fine));
-        fTint = mix(vec3(1.), h < .34 ? vec3(.7, .86, .42) : h < .56 ? vec3(.84, .92, .55) : vec3(1.3, 1.08, .38), inF * crop);
+        // standing wheat, young wheat, a few plots of mustard; fallow soil is duller than the red field texture
+        vec3 cropTint = h < .34 ? vec3(.5, .78, .3) : h < .62 ? vec3(.68, .9, .42) : vec3(1.02, 1.04, .4);
+        fTint = mix(vec3(1.), mix(vec3(.84, .86, .76), cropTint, crop) * (.86 + .26 * rh(h * 31.7 + k)), inF);
         fRow = inF * (1. - crop) * (1. - furrow) * fine;
       }`,
     post: `

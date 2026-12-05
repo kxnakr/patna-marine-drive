@@ -93,7 +93,7 @@ export function landTexture(land) {
 // layers of ground-pbr.js (dirt, cracked silt, damp mud, sand | wet sand, grass, field soil, straw),
 // broken up by noise so patches of grass, cracked pans and damp hollows have height-blended edges.
 const CLASS_W = [
-  [1, 0.5, 0.35, 0, 0, 0.35, 0, 0.3],      // 0 city ground: bare mud
+  [0.8, 0.35, 0.2, 0, 0, 0.75, 0, 0.5],    // 0 city ground: trodden earth with grass wherever nobody walks
   [0, 0, 1, 0.2, 0.5, 0, 0, 0],            // 1 river bed
   [0, 0, 0, 1, 0, 0, 0, 0.05],             // 2 sand
   [0.35, 0.1, 0, 0.1, 0, 0.6, 0, 0.7],     // 3 wild grass / scrub
@@ -130,9 +130,11 @@ export function terrainMaterial(land) {
     uniforms: { gLW0: { value: tex(a) }, gLW1: { value: tex(b) }, gLand: { value: new THREE.Vector4(land.x0, land.z0, 1 / ex, 1 / ez) } },
     fdecl: 'uniform sampler2D gLW0, gLW1; uniform vec4 gLand;',
     weights: `
-      vec2 luv = vec2((vGW.z - gLand.y) * gLand.w, (vGW.x - gLand.x) * gLand.z);
-      vec4 c0 = texture2D(gLW0, luv), c1 = texture2D(gLW1, luv);
       vec2 p = vGW.xz;
+      // the land raster has 8 m cells: wander its borders so fields and scrub do not end on a staircase
+      vec2 wander = (vec2(gFbm(p * .021 + 61.), gFbm(p * .021 + 17.)) - .5) * 26. + (vec2(gFbm(p * .09 + 5.), gFbm(p * .09 + 33.)) - .5) * 7.;
+      vec2 luv = vec2((vGW.z + wander.y - gLand.y) * gLand.w, (vGW.x + wander.x - gLand.x) * gLand.z);
+      vec4 c0 = texture2D(gLW0, luv), c1 = texture2D(gLW1, luv);
       float n1 = gFbm(p * .045), n2 = gFbm(p * .11 + 19.), n3 = gFbm(p * .07 + 41.), n4 = gFbm(p * .21 + 5.);
       float g = smoothstep(.35, .7, n3);
       w0 = c0 * vec4(.7 + .6 * n4, smoothstep(.5, .72, n1) * 1.6, smoothstep(.58, .78, n2) * 1.4, 1.);
